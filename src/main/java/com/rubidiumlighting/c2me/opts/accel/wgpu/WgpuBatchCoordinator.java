@@ -292,33 +292,8 @@ public final class WgpuBatchCoordinator {
     private volatile long lastExternalBytes;
 
     // ── pipeline probe (debug_stage_timing only) ──────────────────
-    // Splits the batch thread's wall time by where it went. The two-sided
-    // split is the point: queue/fill wait means the coordinator had no work
-    // (C2ME-bound), permit wait means the pipeline was full (GPU-bound).
-    private final AtomicLong probeQueueWaitNs = new AtomicLong();
-    private final AtomicLong probeFillWaitNs = new AtomicLong();
-    private final AtomicLong probePermitWaitNs = new AtomicLong();
-    private final AtomicLong probeExternalNs = new AtomicLong();
-    private final AtomicLong probeSubmitNs = new AtomicLong();
-    /** Batch lifetime (submit -> blob taken), split into the four stretches
-     *  that a Java-side observer can tell apart. {@code batchMs} alone mixes
-     *  them, which is why a smaller batch looked like "the Rust boundary got
-     *  expensive": it is {@code drain} (this batch waiting in the Java queue
-     *  behind another) plus {@code poll} (waiting for the GPU), and only the
-     *  latter is compute. */
-    private final AtomicLong probeDrainNs = new AtomicLong();
-    private final AtomicLong probePollNs = new AtomicLong();
-    private final AtomicLong probePollCount = new AtomicLong();
-    private final AtomicLong probeTakeNs = new AtomicLong();
-    private final AtomicLong probeFanoutNs = new AtomicLong();
-    /** Sum of positive gaps between "a batch completed" and "the next one was
-     *  submitted" — time the pipeline held zero batches. Gaps over 1 s are
-     *  dropped as world loads / dimension switches, not pipeline bubbles. */
-    private final AtomicLong probeIdleNs = new AtomicLong();
-    private final AtomicLong probeQueueDepthSum = new AtomicLong();
-    private final AtomicLong probeQueueDepthMax = new AtomicLong();
-    /** Completion time of the last batch, 0 until the first one lands. */
-    private volatile long probeLastCompleteNs;
+    /** Counters and the two debug lines; see {@link PipelineProbe}. */
+    private final PipelineProbe pipelineProbe = new PipelineProbe();
 
     public WgpuBatchCoordinator(long worldHandle,
                                 List<DensityFunction> externalNodes,
@@ -461,10 +436,10 @@ public final class WgpuBatchCoordinator {
                         // Nothing to attribute the wait to, but it is still
                         // time the batch thread sat idle: count it so the
                         // per-window share stays honest.
-                        if (probe) probeQueueWaitNs.addAndGet(pollT1 - pollT0);
+                        if (probe) pipelineProbe.queueWait(pollT1 - pollT0);
                         continue;
                     }
-                    if (probe) probeQueueWaitNs.addAndGet(pollT1 - pollT0);
+                    if (probe) pipelineProbe.queueWait(pollT1 - pollT0);
 
                     List<Job> batch = new ArrayList<>();
                     batch.add(first);
@@ -480,10 +455,7 @@ public final class WgpuBatchCoordinator {
                         batch.add(j);
                     }
                     if (probe) {
-                        probeFillWaitNs.addAndGet(System.nanoTime() - pollT1);
-                        int qd = queue.size();
-                        probeQueueDepthSum.addAndGet(qd);
-                        probeQueueDepthMax.accumulateAndGet(qd, Math::max);
+                        pipelineProbe.fillWait(System.nanoTime() - pollT1, queue.size());
                     }
 
                     // Same ordering the Rust side applies (sort by cx, then cz).
@@ -610,8 +582,8 @@ public final class WgpuBatchCoordinator {
             return null;
         }
         if (probe) {
-            probeExternalNs.addAndGet(extT1 - extT0);
-            probeSubmitNs.addAndGet(System.nanoTime() - extT1);
+            pipelineProbe.external(extT1 - extT0);
+            pipelineProbe.submit(System.nanoTime() - extT1);
         }
         ACTIVE_REQUESTS.incrementAndGet();
         return new Inflight(batch, req, System.nanoTime());
@@ -624,7 +596,7 @@ public final class WgpuBatchCoordinator {
         // Wait for a free slot before submitting, not after: see submitPermits.
         long permitT0 = probe ? System.nanoTime() : 0L;
         submitPermits.acquire();
-        if (probe) probePermitWaitNs.addAndGet(System.nanoTime() - permitT0);
+        if (probe) pipelineProbe.permitWait(System.nanoTime() - permitT0);
         Inflight ib;
         try {
             ib = submitRequest(batch, positions, probe);
@@ -637,14 +609,7 @@ public final class WgpuBatchCoordinator {
             return;
         }
         if (probe) {
-            long prev = probeLastCompleteNs;
-            // Only a real bubble if this is the only batch in flight: with two
-            // batches pipelined, `now - lastComplete` is positive even though
-            // the GPU is busy with the other one.
-            if (prev != 0L && ACTIVE_REQUESTS.get() == 1) {
-                long gap = ib.submitT0 - prev;
-                if (gap > 0L && gap < 1_000_000_000L) probeIdleNs.addAndGet(gap);
-            }
+            pipelineProbe.idleGap(ib.submitT0, ACTIVE_REQUESTS.get());
         }
         try {
             inflight.put(ib);
@@ -700,7 +665,7 @@ public final class WgpuBatchCoordinator {
         final boolean probe = Config.get().debugStageTiming;
         // How long this batch sat in the Java-side inflight queue before the
         // completion thread picked it up: pipeline backpressure, not compute.
-        if (probe) probeDrainNs.addAndGet(System.nanoTime() - ib.submitT0);
+        if (probe) pipelineProbe.drain(System.nanoTime() - ib.submitT0);
         long pollT0 = probe ? System.nanoTime() : 0L;
         long polls = 0;
         long deadline = System.nanoTime() + REQUEST_TIMEOUT_NS;
@@ -725,8 +690,7 @@ public final class WgpuBatchCoordinator {
             return;
         }
         if (probe) {
-            probePollNs.addAndGet(System.nanoTime() - pollT0);
-            probePollCount.addAndGet(polls);
+            pipelineProbe.poll(System.nanoTime() - pollT0, polls);
         }
         if (st == WgpuThinBinding.STATUS_ERROR) {
             // Recoverable: mark this dimension as GPU-incapable and fail the
@@ -772,14 +736,14 @@ public final class WgpuBatchCoordinator {
         // the permit no longer guards native resources, only the Java-side
         // fan-out below, so the submit chain can start the next batch while
         // this one is still distributing results.
-        if (probe) probeTakeNs.addAndGet(System.nanoTime() - takeT0);
+        if (probe) pipelineProbe.take(System.nanoTime() - takeT0);
         submitPermits.release();
         int n = ib.batch.size();
         long fanT0 = probe ? System.nanoTime() : 0L;
         for (int i = 0; i < n; i++) {
             ib.batch.get(i).future.complete(new GpuChunk(seg, i, blockSeg));
         }
-        if (probe) probeFanoutNs.addAndGet(System.nanoTime() - fanT0);
+        if (probe) pipelineProbe.fanout(System.nanoTime() - fanT0);
         recordStats(n, t0, System.nanoTime());
     }
 
@@ -793,7 +757,7 @@ public final class WgpuBatchCoordinator {
      */
     private synchronized void recordStats(int chunks, long submitT0, long now) {
         long gpuNanos = now - submitT0;
-        probeLastCompleteNs = now;
+        pipelineProbe.completed(now);
         statBatches.incrementAndGet();
         statChunks.addAndGet(chunks);
         statGpuNanos.addAndGet(gpuNanos);
@@ -848,45 +812,8 @@ public final class WgpuBatchCoordinator {
         // only the newest line, so headless/paused sessions do not build up.
         WgpuFallbackNotice.reportStats(line);
         if (Config.get().debugStageTiming) {
-            emitPipelineProbe(win, b);
+            pipelineProbe.emit(win, b);
         }
-    }
-
-    /** Second debug line: where the batch thread's time went this window.
-     *  All figures are ms per batch; `idle` is the share of the window with
-     *  zero batches occupying the pipeline. See the probe field comments. */
-    private void emitPipelineProbe(long win, long b) {
-        double perBatch = b > 0 ? b : 1;
-        long qw = probeQueueWaitNs.getAndSet(0);
-        long fill = probeFillWaitNs.getAndSet(0);
-        long perm = probePermitWaitNs.getAndSet(0);
-        long ext = probeExternalNs.getAndSet(0);
-        long sub = probeSubmitNs.getAndSet(0);
-        long drain = probeDrainNs.getAndSet(0);
-        long poll = probePollNs.getAndSet(0);
-        long polls = probePollCount.getAndSet(0);
-        long take = probeTakeNs.getAndSet(0);
-        long fan = probeFanoutNs.getAndSet(0);
-        long idle = probeIdleNs.getAndSet(0);
-        long qdSum = probeQueueDepthSum.getAndSet(0);
-        long qdMax = probeQueueDepthMax.getAndSet(0);
-        double idlePct = win > 0 ? 100.0 * idle / win : 0.0;
-        LOGGER.info(String.format(
-                "[pipe] qwait=%.1f fill=%.1f perm=%.1f ext=%.1f submit=%.1f ms/batch  "
-                + "idle=%.0f%%  qdepth=%.1f/%d  b=%d",
-                qw / 1e6 / perBatch, fill / 1e6 / perBatch,
-                perm / 1e6 / perBatch, ext / 1e6 / perBatch,
-                sub / 1e6 / perBatch, idlePct, qdSum / perBatch, qdMax, b));
-        // Batch lifetime, split: drain (queued behind another batch in Java),
-        // poll (waiting for the GPU), take (blob handle + readback), fan-out
-        // (completing chunk futures). Sums to batchMs.
-        LOGGER.info(String.format(
-                "[batch] drain=%.1f poll=%.1f take=%.1f fan=%.1f ms/batch  "
-                + "polls=%.1f/batch  (sum=%.1f ms/batch)",
-                drain / 1e6 / perBatch, poll / 1e6 / perBatch,
-                take / 1e6 / perBatch, fan / 1e6 / perBatch,
-                polls / perBatch,
-                (drain + poll + take + fan) / 1e6 / perBatch));
     }
 
     /** Fail every job's future; C2ME then regenerates those chunks on the CPU. */
