@@ -907,7 +907,10 @@ Java 只写 palette。纯 fp32（兼容性优先），Java↔Rust 走 Panama FFM
   做；需要时可复测，`ext` 量级已说明它不会再随批次线性增长。
 
 **0.1.8+ 待办**
-- [ ] **能力上限从设备实际限额反推，别写死在代码里**（alpha.9 遗留的口子）。
+- [x] **能力上限从设备实际限额反推，别写死在代码里**（alpha.9 遗留的口子）
+  —— **4a–4e 全部完成，2026-11-28 结案**。批次上限与 external 槽位容量都改为
+  按设备实际限额与形状推导，Java 通过只读 FFM 查询拿到同一组数值；`MAX_BATCH`
+  与 `MAX_EXTERNAL_NODES` 只作为政策上限保留，实际生效值是 `min(设备, 政策)`。
   > 批次上限链 **4a–4e 已完成**（0.1.9 / 0.1.10，2026-11-22 ~ 11-28）。4e 把
   > external 槽位容量也接到设备限额上，并与批次上限联立求解。
   - [x] **4a** Rust 侧按设备限额与形状推导 `batch_limit`，创建缓冲前生效并打日志
@@ -924,12 +927,12 @@ Java 只写 palette。纯 fp32（兼容性优先），Java↔Rust 走 Panama FFM
     `c2me_wgpu_batch_limit` 增加 `external_nodes` 参数把 binding 6 纳入同一组
     约束；`MAX_EXTERNAL_NODES` 降级为 CPU 采样成本的政策上限（64 → 256），
     实际生效值是 `min(设备, 政策)`。详见 0.1.10 待办 🟡 同名条目。
-  alpha.9 让缓冲尺寸跟着形状走，等于把"能用/不能用"变成形状的函数，但代码里
-  仍有一批魔数在替设备做决定：
-  - `ExecutorConfig.max_batch_size = 64`（Rust/Java 两侧各一份 `MAX_BATCH`）；
-  - `MAX_EXTERNAL_NODES = 64`（`MixinChunkGenerator`）；
-  - `features.rs` 的 128 MiB 门槛；
-  - 两处尚未校验的硬限额：`max_storage_buffer_binding_size` 与
+  > 背景：alpha.9 让缓冲尺寸跟着形状走，等于把"能用/不能用"变成形状的函数，但
+  > 当时代码里还有一批魔数在替设备做决定（下列各项现均已改为查询或仅作政策上限）：
+  > - `ExecutorConfig.max_batch_size = 64`（Rust/Java 两侧各一份 `MAX_BATCH`）；
+  > - `MAX_EXTERNAL_NODES = 64`（`MixinChunkGenerator`）；
+  > - `features.rs` 的 128 MiB 门槛；
+  > - 两处尚未校验的硬限额：`max_storage_buffer_binding_size` 与
     `max_buffer_size`。
   **现状数据**（64 chunk 批次，`Limits::default()`）：原版 384 高 →
   `b2_out` 85.3 MiB / block 24 MiB / staging 109 MiB；Tectonic 832 高、cell 4×8 →
@@ -1061,12 +1064,12 @@ Java 只写 palette。纯 fp32（兼容性优先），Java↔Rust 走 Panama FFM
   热量 / 流畅度取舍，不是正确性开关。读取时机是维度初始化，线程池本身是
   进程级，所以可靠生效路径是重启游戏。`ConfigTest` 覆盖：`-3` → 0 且只产生
   一条聊天修正通知、`>上限` 静默钳到上限、`0` 与合法值原样保留。
-- [ ] **拆 `WgpuBatchCoordinator`**（841 行，四件事：队列、攒批、external
-  采样、探针统计）。可抽出 `ExternalSampler`（约 90 行）与 `PipelineProbe`
-  （约 70 行）。纯搬运，不动线程模型与缓冲布局；拆完跑一次
-  `external sampling self-check` 即可确认。
-  **`ExternalSampler` 已抽出**（2026-11-28，随下面第 9 项一起做，见
-  `ExternalSampler.java`）；`PipelineProbe` 仍未拆。
+- [x] **拆 `WgpuBatchCoordinator`**（2026-11-28 完成）。原来 841 行混着四件事：
+  队列、攒批、external 采样、探针统计。已抽出 `ExternalSampler`（约 90 行，随
+  第 9 项一起做）与 `PipelineProbe`（约 90 行，本次）；协调器剩约 820 行，读
+  起来就是 queue → batch → submit → complete。纯搬运，未动线程模型与缓冲布局；
+  `[pipe]` / `[batch]` 两行日志的格式与字段完全不变（仍只在
+  `debug_stage_timing` 下输出），`ExternalSamplerTest` 10/10 通过。
 - [x] **把 `c2me_wgpu$submitGpuNoise` 挪出 mixin 类，再拆成 prepare / onDone**
   （2026-11-28）。新增 `GpuNoiseSubmission`（862 行，普通类）承接全部提交逻辑与
   它的私有 helper（`acquireDimState` / `initDimState` / `stageBeardForGpu` /
@@ -1950,6 +1953,43 @@ Vulkan、260 fps、`simulationDistance=5`、窗口固定 854×480；只替换 `l
 - 完整 12 轮数据、GPU 占用采样与复现脚本记录在本地未跟踪的报告
   `.agents/reports/2026-11-11-seed-vd-ab.md`（不随仓库发布）。
 
+### 11.9 2026-11-28 复核：拆分 `PipelineProbe` 后的 Tectonic 1088 窗口
+
+条件：Ryzen 7 5800U（Radeon 8 CU / RADV）、Tectonic 1088 高、
+`chunk_batch_size=4`（16 区块一组）、`external_threads=6`、
+`debug_stage_timing=true`；玩家在已生成世界里活动，不是 Chunky 隔离跑图，
+因此**不能**与 §11.8 的 300 CPS 直接比较。窗口合计 98.5 s。
+
+| 指标 | 值 |
+|---|---|
+| 加权 CPS（全部窗口） | 67.2 |
+| 稳态（28 个 ≥60 CPS 的窗口）CPS | 中位 88.8，峰值 123.4 |
+| 稳态 `chunkMs` | 8.1–9.0 ms |
+| `ext` | 中位 1.4 ms/批，最大 24.3 |
+| `perm` | 中位 59.3 ms/批，最大 484.5 |
+| `qwait` | 中位 50.1 ms/批，最大 544.6 |
+| Rust `readback` | 87–178 ms/批，占 dispatch 的 93–96% |
+
+- **稳态已经到核显上限**：每区块 GPU 驻留约 14 ms、`inflight≈1.75`，折算服务
+  时间约 8 ms/区块 → 容量约 120–125 CPS，与实测峰值 123.4 吻合。稳态里
+  `perm` 持续为正、`idle=0%`，说明管线常满，不是 Java 侧没喂饱。
+- **Tectonic 的 GPU 负担是结构性的**：本形状 3425 cells/区块，原版 384 高是
+  2425（+41%），再叠加 732 条 external 引用带来的节点树复杂度，同一块核显的
+  容量从 §11.8 的 ~300 CPS 降到 ~120 CPS。高度与树复杂度是主因，不是流水线
+  退化，也不该用"加线程 / 加流水线深度"去追。
+- **掉速段全是供货**：10:57:52 的启动洪峰（`Can't keep up! 3166 ms / 63 ticks
+  behind`）和 10:58:31–42 的空窗（`regions not ready: 45`、队列深度 0、
+  `qwait` 545 ms/批、`inflight 0.3/4`）把 98.5 s 的平均从 ~110 拖到 67。
+  `chunk_batch_size=4` 要求 16 块全齐才提交，会放大组内慢块
+  （`contexts 16/16` 直方图 `16:314 14:3 12:1 11:1 8:1`），这是下一次值得
+  A/B 的点。
+- **采样线程不是热源**：6 线程下 `ext` 只占批次约 1%，降到 2 线程预计只回到
+  ~2 ms/批，吞吐不变。98 °C 来自核显（与 CPU 同 die）满载，加上 C2ME 写回
+  的 3.3–5.3 ms/区块（约 0.4–0.6 个核），不是 external 采样池。
+- **拆分本身无行为变化**：`[pipe]` / `[batch]` 的格式、字段与求和关系不变
+  （`drain+poll+take+fan = batchMs`），8/8 自检 0 mismatches、
+  `matched 5632/5632`、0 回退、0 校验错误、0 超时。
+
 ---
 
 ## §12 readback 路径去冗余拷贝（0.1.6 之后）
@@ -2538,6 +2578,10 @@ lost` 和 wgpu 内部断言失败——那两类表现为 panic，最终仍会�
 - `src/main/java/.../mixin/MixinNewStatusHook.java`：在 C2ME 注册原版 NOISE 前插入状态。
 - `src/stub/java/com/ishland/...`：C2ME / FlowSched 的编译期接口签名（不打包）。
 - `src/main/java/.../WgpuThinBinding.java`：FFM 绑定。
+- `src/main/java/.../WgpuBatchCoordinator.java`：队列 → 攒批 → 提交 → 完成。
+- `src/main/java/.../ExternalSampler.java`：external 节点的采样布局与并行。
+- `src/main/java/.../PipelineProbe.java`：`debug_stage_timing` 的计数器与两行日志。
+- `src/main/java/.../GpuNoiseSubmission.java`：`populateNoise` 的提交与写回。
 
 ### 15.6 章节编号迁移表
 
