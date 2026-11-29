@@ -120,6 +120,10 @@ public final class WgpuNoiseStatus extends NewChunkStatus {
      */
     private final AtomicLongArray readyHistogram;
     private final AtomicLong batchGroups = new AtomicLong();
+    /** Wall time of {@link #noteBatchComposition}, i.e. what a status-side
+     *  "prepare every member, then flush" would cost per group. */
+    private final AtomicLong prepareAllNs = new AtomicLong();
+    private final AtomicLong prepareAllMaxNs = new AtomicLong();
 
     public WgpuNoiseStatus(int ordinal) {
         super(ordinal, ChunkStatus.NOISE);
@@ -243,8 +247,9 @@ public final class WgpuNoiseStatus extends NewChunkStatus {
             return Completable.complete();
         }
 
+        long t0 = System.nanoTime();
         contexts.prepare(ctx);
-        noteBatchComposition(ctx);
+        noteBatchComposition(ctx, t0);
         return upgradeGroup(ctx, cancellable, vanilla);
     }
 
@@ -255,7 +260,7 @@ public final class WgpuNoiseStatus extends NewChunkStatus {
      * a member with a context simply hands it to the vanilla delegate through
      * the chunk, a member without one is built by that delegate as usual.
      */
-    private void noteBatchComposition(ChunkLoadingContext ctx) {
+    private void noteBatchComposition(ChunkLoadingContext ctx, long t0) {
         if (!Config.get().debugStatusSampler) {
             return;
         }
@@ -300,14 +305,19 @@ public final class WgpuNoiseStatus extends NewChunkStatus {
             }
         }
 
+        long elapsed = System.nanoTime() - t0;
+        prepareAllNs.addAndGet(elapsed);
+        prepareAllMaxNs.accumulateAndGet(elapsed, Math::max);
         readyHistogram.incrementAndGet(ready);
         long groups = batchGroups.incrementAndGet();
         if (groups > 4 && groups % 64 != 0) {
             return;
         }
         LOGGER.info("[c2me-wgpu-status] batch at {}: contexts {}/{} ({} without a "
-                        + "ChunkState) of {} groups with ready-contexts histogram {}",
-                anchor, ready, total, noState, groups, histogram());
+                        + "ChunkState) of {} groups with ready-contexts histogram {}; "
+                        + "prepare-all avg={}us max={}us",
+                anchor, ready, total, noState, groups, histogram(),
+                prepareAllNs.get() / groups / 1000, prepareAllMaxNs.get() / 1000);
         if (ready < total) {
             LOGGER.info("[c2me-wgpu-status] batch at {}: not ready:{}", anchor, missing);
         }

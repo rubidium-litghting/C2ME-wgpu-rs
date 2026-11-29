@@ -193,6 +193,11 @@ public final class StatusNoiseContext {
     private static final AtomicLong POPULATE_CALLS = new AtomicLong();
     private static final AtomicLong POPULATE_MATCHED = new AtomicLong();
     private static final AtomicBoolean CACHE_CAP_LOGGED = new AtomicBoolean();
+    /** Cold-build timing (cache misses only): what one member's context costs
+     *  when a status-side "prepare every member" would build it. */
+    private static final AtomicLong BUILD_N = new AtomicLong();
+    private static final AtomicLong BUILD_NS = new AtomicLong();
+    private static final AtomicLong BUILD_MAX_NS = new AtomicLong();
 
     private final ChunkRegion region;
     private final ChunkNoiseSampler sampler;
@@ -534,7 +539,17 @@ public final class StatusNoiseContext {
                 if (chunk == null) {
                     return;
                 }
+                long t0 = System.nanoTime();
                 StatusNoiseContext context = build(ctx, chunk);
+                long elapsed = System.nanoTime() - t0;
+                BUILD_NS.addAndGet(elapsed);
+                BUILD_MAX_NS.accumulateAndGet(elapsed, Math::max);
+                long n = BUILD_N.incrementAndGet();
+                if (Config.get().debugStageTiming && (n <= 4 || n % 128 == 0)) {
+                    LOGGER.info("[c2me-wgpu-status] context build: avg={}us max={}us "
+                                    + "n={} (cold builds only)",
+                            BUILD_NS.get() / n / 1000, BUILD_MAX_NS.get() / 1000, n);
+                }
                 if (context == null) {
                     // Not ready (or not a noise dimension): do not cache, so a
                     // later attempt can succeed once the region catches up.
