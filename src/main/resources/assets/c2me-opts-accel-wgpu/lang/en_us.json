@@ -47,7 +47,7 @@
   "c2me-opts-accel-wgpu.config.batch_size": "Chunk batch size",
   "c2me-opts-accel-wgpu.config.batch.1": "1 (per chunk)",
   "c2me-opts-accel-wgpu.config.batch.2": "2×2 chunks",
-  "c2me-opts-accel-wgpu.config.batch.4": "4×4 chunks (fastest)",
+  "c2me-opts-accel-wgpu.config.batch.4": "4×4 chunks",
   "c2me-opts-accel-wgpu.config.batch.8": "8×8 chunks",
   "c2me-opts-accel-wgpu.config.batch_hint": "Batch size and threads need a full restart (0 = auto)",
   "c2me-opts-accel-wgpu.config.external_threads": "External threads"
