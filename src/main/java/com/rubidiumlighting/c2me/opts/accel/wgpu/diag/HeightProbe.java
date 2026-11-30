@@ -81,7 +81,7 @@ public final class HeightProbe {
     private static final LongAdder[] BY_TYPE = new LongAdder[TYPES];
     @SuppressWarnings("unchecked")
     private static final ConcurrentHashMap<Long, Boolean>[] COLUMNS =
-            new ConcurrentHashMap[TYPES];
+            (ConcurrentHashMap<Long, Boolean>[]) new ConcurrentHashMap<?, ?>[TYPES];
     private static final ConcurrentHashMap<String, LongAdder> BY_THREAD =
             new ConcurrentHashMap<>();
     private static final AtomicLong MAX_NANOS = new AtomicLong();

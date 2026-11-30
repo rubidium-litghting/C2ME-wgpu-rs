@@ -148,7 +148,7 @@ pub(crate) fn setup_panic_hook() {
             // Force OS to write to disk immediately.
             let _ = f.sync_all();
         }
-        
+
         // Try to notify Java as well, though it may be too late.
         if let Some(cb) = LOG_CALLBACK.get() {
             let bytes = msg.as_bytes();
@@ -201,7 +201,7 @@ pub(crate) fn debug_log_line(msg: &str) {
         let _ = writeln!(f, "{msg}");
         let _ = f.flush(); // Force userspace buffer to OS
     }
-    
+
     // Also notify Java if a callback is registered.
     if let Some(cb) = LOG_CALLBACK.get() {
         let bytes = msg.as_bytes();

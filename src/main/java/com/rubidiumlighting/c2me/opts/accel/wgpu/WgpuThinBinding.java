@@ -158,11 +158,6 @@ public class WgpuThinBinding {
     }
 
     /**
-     * @return true when the config's cold settings differ from those the live
-     *         device was built with, i.e. a rebuild is required for them to
-     *         take effect. False when no device has been created yet.
-     */
-    /**
      * Whether the graphics backend differs from the one the live device was
      * built with.
      *
@@ -187,6 +182,11 @@ public class WgpuThinBinding {
         return applied.backend() != cfg.backend;
     }
 
+    /**
+     * @return true when the config's cold settings differ from those the live
+     *         device was built with, i.e. a rebuild is required for them to
+     *         take effect. False when no device has been created yet.
+     */
     public static boolean coldConfigChanged(Config cfg) {
         AppliedCold applied = appliedCold;
         if (applied == null) {
@@ -765,26 +765,6 @@ public class WgpuThinBinding {
         }
     }
 
-    /**
-     * Submit a batch of chunk positions for GPU generation.
-     *
-     * @param worldH     world handle
-     * @param positions  packed [cx0,cz0, cx1,cz1, ...]
-     * @return request handle
-     */
-    /**
-     * Upload CPU-evaluated external-input values for the given world.
-     * The data is copied into native memory by Rust, so the caller's array
-     * can be GC'd afterwards; nothing is retained across calls.
-     *
-     * @param worldH world handle
-     * @param count  number of external subtrees
-     * @param data   flat [chunk][ext][cell] f32 values
-     */
-    /**
-     * §8.4 Step B: stage a per-chunk aquifer table for the next request.
-     * `table` is the compact Java-serialized layout (magic + n + seed + cells).
-     */
     /** §8.4: set per-dimension aquifer mode (hasAquifers/seaLevel/fluid/lavaY). */
     public static void setAquiferMode(long worldH, boolean hasAquifers,
                                       int seaLevel, int defaultFluid, int lavaLevel) {
@@ -821,6 +801,10 @@ public class WgpuThinBinding {
         }
     }
 
+    /**
+     * §8.4 Step B: stage a per-chunk aquifer table for the next request.
+     * `table` is the compact Java-serialized layout (magic + n + seed + cells).
+     */
     public static void setAquiferTable(long worldH, int cx, int cz, byte[] table) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment seg = arena.allocateFrom(ValueLayout.JAVA_BYTE, table);
@@ -892,12 +876,6 @@ public class WgpuThinBinding {
     }
 
     /**
-     * Take the result blob out. Must be called only once after pollStatus == DONE.
-     *
-     * @return MemorySegment wrapping the Rust-owned blob (valid until take).
-     * Use .asByteBuffer() then .asFloatBuffer() to read density channels.
-     */
-    /**
      * §3.5: take the per-block state blob (raw u32 per block, chunk-major).
      * Same lifetime/copy semantics as {@link #takeResultBlob}.
      */
@@ -957,6 +935,11 @@ public class WgpuThinBinding {
         }
     }
 
+    /** Drop the cached listings; called whenever the instance is replaced. */
+    private static void invalidateListings() {
+        cachedGpus.clear();
+    }
+
     /**
      * Cached results of the JSON listing queries.
      *
@@ -966,13 +949,9 @@ public class WgpuThinBinding {
      * {@code init()}, i.e. on the render thread, and the resulting stall looked
      * like the game had frozen. The listings only change when the device is
      * rebuilt, so they are cached and invalidated there.
+     *
+     * @return the GPU listing for {@code backend}, enumerating once per selection
      */
-    /** Drop the cached listings; called whenever the instance is replaced. */
-    private static void invalidateListings() {
-        cachedGpus.clear();
-    }
-
-    /** @return the GPU listing for {@code backend}, enumerating once per selection. */
     public static String listGpusCached(int backend) {
         return cachedGpus.computeIfAbsent(backend, WgpuThinBinding::listGpus);
     }

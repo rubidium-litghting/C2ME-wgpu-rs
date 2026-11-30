@@ -1484,7 +1484,6 @@ impl Drop for ExecutorThread {
 }
 
 
-
 // ── profiling aggregator ────────────────────────────────────────────────
 // One averaged line every PROFILE_EVERY batches, so the log doesn't flood
 // at tens of batches per second.

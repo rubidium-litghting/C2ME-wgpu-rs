@@ -68,8 +68,6 @@ public final class Config {
     @ConfigOption(label = "c2me-opts-accel-wgpu.config.gpu", kind = ConfigOption.Kind.GPU_INDEX, order = 10)
     public int gpuIndex = -1;
 
-    /** Disable wgpu's pipeline cache. Only useful when a driver aborts inside
-     *  it. */
     /** Graphics backend, as a {@code wgpu::Backends} bit; see
      *  {@link Backends} for the platform table. -1 = automatic (everything but
      *  GL). Replaces wgpu's {@code WGPU_BACKEND} environment variable so the
@@ -79,6 +77,8 @@ public final class Config {
             kind = ConfigOption.Kind.BACKEND, order = 15)
     public int backend = -1;
 
+    /** Disable wgpu's pipeline cache. Only useful when a driver aborts inside
+     *  it. */
     @SerializedName("disable_pipeline_cache")
     @ConfigOption(label = "c2me-opts-accel-wgpu.config.pipeline_cache", order = 20)
     public boolean disablePipelineCache = false;

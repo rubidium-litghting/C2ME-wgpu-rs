@@ -28,6 +28,15 @@ java {
 
 tasks.withType(JavaCompile) {
     options.encoding = 'UTF-8'
+    // Keep the tree warning-free so a new one stands out. Excluded categories
+    // are noise we cannot act on: `restricted` is inherent to the FFM
+    // (Linker/MemorySegment) calls, `classfile` comes from Guava's missing
+    // Error Prone annotations, and the remaining `deprecation` hits are
+    // Minecraft APIs with no drop-in replacement (ChunkRegion.toServerWorld,
+    // Noise.xzScale, MathHelper.hashCode).
+    options.compilerArgs += [
+            '-Xlint:all,-restricted,-classfile,-serial,-processing,-deprecation'
+    ]
 }
 
 // Compile-time stubs for C2ME types we call (see src/stub). They are

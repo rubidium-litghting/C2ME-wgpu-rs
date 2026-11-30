@@ -448,8 +448,7 @@ public final class GpuNoiseSubmission {
             } else {
                 return null;
             }
-            ServerChunkManager scm =
-                    (ServerChunkManager) sw.getChunkManager();
+            ServerChunkManager scm = sw.getChunkManager();
             ServerChunkLoadingManager sclm = scm.chunkLoadingManager;
             if (sclm instanceof com.ishland.c2me.base.common.scheduler.IVanillaChunkManager vm) {
                 return vm.c2me$getSchedulingManager();
@@ -493,11 +492,6 @@ public final class GpuNoiseSubmission {
         return null;
     }
 
-    /**
-     * Write the GPU finalDensity channel (channel 11) to {@code chunk} as
-     * STONE / AIR. Cell grid = (16/cellW) × (height/cellH) × (16/cellW)
-     * = 4 × 96 × 4 = 1536 cells; each cell covers cellW×cellH×cellW blocks.
-     */
     /** §3.5: write a chunk from GPU block-state bytes (u32/block: 0=air,
      *  1=stone). Chunk-major layout: [chunk][y][z][x] with x fastest,
      *  then z, then y (matches BLOCK_OUT_ENTRY). */
@@ -563,8 +557,8 @@ public final class GpuNoiseSubmission {
      *
      *  The former "GPU density only, MC trilinear + aquifer + vein on the
      *  CPU" path was removed: §8.2 measured it as a net loss (CPU write-back
-     *  pinned CPS at ~150 on desktop, ~6 on mobile). Ore veins are not yet
-     *  emitted by the GPU — see the GPU-vein TODO.
+     *  pinned CPS at ~150 on desktop, ~6 on mobile). Ore veins are emitted by
+     *  the GPU too, complete with their own RNG and block replacement.
      *
      *  `blockSeg` is null only if the BlockOut shard produced no blob (should
      *  not happen now that it is on by default); we log and leave the chunk
@@ -607,16 +601,6 @@ public final class GpuNoiseSubmission {
         writeBlocksFromGpu(chunk, blockSeg, batchIndex, ds);
     }
 
-    /** §8.4 reference: dump the aquifer per-cell table so the GPU reimplementation
-     *  of getWaterLevel can be checked against vanilla. Format:
-     *    AQ startX startY startZ sizeX sizeZ
-     *    CELL index blockX blockY blockZ y state
-     *  blockPositions is a packed long = BlockPos.asLong(blockX,blockY,blockZ). */
-    /**
-     * §8.4 Step B: warm up the aquifer's lazy waterLevels table, then serialize
-     * the compact table (seed + per-cell lvl_y/state) and stage it to Rust.
-     * blockPositions are recomputed on the Rust side from the seed.
-     */
     /**
      * §8.4: pack the Beardifier's pieces/junctions (u32 LE) and stage to Rust.
      * Layout: [0]=piece_count, [1]=junction_count, then per piece 8 i32
@@ -666,6 +650,11 @@ public final class GpuNoiseSubmission {
                 chunk.getPos().x, chunk.getPos().z, tb.array());
     }
 
+    /**
+     * §8.4 Step B: warm up the aquifer's lazy waterLevels table, then serialize
+     * the compact table (seed + per-cell lvl_y/state) and stage it to Rust.
+     * blockPositions are recomputed on the Rust side from the seed.
+     */
     private static void stageAquiferForGpu(DimState ds, Chunk chunk,
             AquiferSampler aquifer) {
         if (!(aquifer instanceof AquiferSampler.Impl impl)) {

@@ -30,6 +30,8 @@ package com.ishland.flowsched.scheduler;
 import io.reactivex.rxjava3.core.Completable;
 
 public interface ItemStatus<K, V, Ctx> {
+    // C2ME declares this field raw; mirror it so the stub matches exactly.
+    @SuppressWarnings("rawtypes")
     KeyStatusPair[] EMPTY_DEPENDENCIES = new KeyStatusPair[0];
 
     ItemStatus<K, V, Ctx>[] getAllStatuses();

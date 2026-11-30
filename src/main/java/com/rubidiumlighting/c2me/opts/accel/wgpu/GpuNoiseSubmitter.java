@@ -24,8 +24,6 @@
 
 package com.rubidiumlighting.c2me.opts.accel.wgpu;
 
-import net.minecraft.util.math.ChunkPos;
-import net.minecraft.world.ChunkRegion;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.gen.StructureAccessor;
 import net.minecraft.world.gen.chunk.Blender;
@@ -43,7 +41,9 @@ import java.util.concurrent.CompletableFuture;
  * runs: per-dimension state, sampler/aquifer/beard staging, then a
  * non-blocking submit to the batch coordinator. {@code onPopulateNoise} is now
  * only a call into it, which keeps the mixin thin and lets the {@code NOISE}
- * status start the same work earlier — that is Stage 3.
+ * status start the same work earlier — that was Stage 3, closed on 2026-11-29
+ * (preparing a whole group saved at most 3.5 ms against a pipeline with no
+ * idle time, so the ceiling was parity).
  *
  * <p>Nothing here is safe to call twice for the same chunk without checking the
  * stashed future first: it stages per-chunk GPU tables.

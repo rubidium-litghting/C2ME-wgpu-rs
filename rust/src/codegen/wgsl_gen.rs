@@ -445,13 +445,13 @@ pub fn emit_shader_for_shard(
                 16 + i, var
             ));
         }
-        
+
         let prologue = prologue_for(Pass::Inner);
         let mut usage = String::with_capacity(8192);
         usage.push_str(&prologue);
         usage.push_str(&body);
         for line in &ctx.lines { usage.push_str(line); }
-        
+
         let math_lib = emit_pruned_math_lib(&usage);
         let mut out = String::with_capacity(math_lib.len() + usage.len() + 1024);
         out.push_str(&math_lib);
@@ -469,19 +469,19 @@ pub fn emit_shader_for_shard(
 
     if shard.pass == Pass::BlockOut {
         let mut ctx = GenCtx::new(Pass::BlockOut);
-        
+
         let d_expr = if let Some(out_tree) = outer {
             super::emitters::emit_node(out_tree, &mut ctx)?
         } else {
             "d".to_string()
         };
-        
+
         let b_expr = if let Some(b_tree) = barrier_noise {
             super::emitters::emit_node(b_tree, &mut ctx)?
         } else {
             "0.0".to_string()
         };
-        
+
         let mut injected = String::with_capacity(4096);
         // `emit_node` relies on these aliases for coordinate access.
         injected.push_str("  let cell_x: f32 = f32(wx);\n");
@@ -498,17 +498,17 @@ pub fn emit_shader_for_shard(
         }
         injected.push_str(&format!("  let d_final: f32 = {};\n", d_expr));
         injected.push_str(&format!("  let barrier_val: f32 = {};\n", b_expr));
-        
+
         let mut usage = String::with_capacity(8192);
         usage.push_str(BLOCK_OUT_HEADER);
         usage.push_str(BLOCK_OUT_ENTRY);
         usage.push_str(&injected);
-        
+
         let math_lib = emit_pruned_math_lib(&usage);
         let mut out = String::with_capacity(math_lib.len() + usage.len() + 1024);
         out.push_str(&math_lib);
         out.push_str(BLOCK_OUT_HEADER);
-        
+
         // Replace the fixed density `d` with our per-block `d_final` and
         // inject the AST evaluation right after the block's world coordinates.
         //

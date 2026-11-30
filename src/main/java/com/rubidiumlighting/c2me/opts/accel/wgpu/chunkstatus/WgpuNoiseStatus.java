@@ -187,6 +187,19 @@ public final class WgpuNoiseStatus extends NewChunkStatus {
         return deps.toArray(KeyStatusPair[]::new);
     }
 
+    /**
+     * One-element dependency array for a non-anchor batch member. The element
+     * is typed; only the array is erased, because Java cannot instantiate a
+     * generic array and C2ME's signature takes the erased one.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] singleDependency(
+            KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext> dep) {
+        KeyStatusPair<ChunkPos, ChunkState, ChunkLoadingContext>[] out = new KeyStatusPair[1];
+        out[0] = dep;
+        return out;
+    }
+
     private boolean isAnchor(ChunkPos pos) {
         return (pos.x & batchMask) == 0 && (pos.z & batchMask) == 0;
     }
@@ -417,9 +430,7 @@ public final class WgpuNoiseStatus extends NewChunkStatus {
                     new KeyStatusPair<>(
                             new ChunkPos(anchor.x - pos.x, anchor.z - pos.z),
                             this);
-            return relativeToAbsoluteDependencies(
-                    holder,
-                    new KeyStatusPair[]{dep});
+            return relativeToAbsoluteDependencies(holder, singleDependency(dep));
         }
 
         return relativeToAbsoluteDependencies(holder, batchDeps);

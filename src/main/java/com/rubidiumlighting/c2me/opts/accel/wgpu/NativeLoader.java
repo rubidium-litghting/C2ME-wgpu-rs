@@ -61,9 +61,8 @@ public class NativeLoader {
                     .getInstance().getGameDir()
                     .resolve("logs").resolve("c2me-wgpu.log");
             java.nio.file.Files.createDirectories(logPath.getParent());
-            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(logPath.toFile(), false)) {
-                // Truncates to 0 bytes.
-            }
+            // Truncate to 0 bytes, same as opening the file with append=false.
+            java.nio.file.Files.write(logPath, new byte[0]);
         } catch (Throwable t) {
             System.err.println("[c2me-wgpu] Failed to truncate log file: " + t);
         }
