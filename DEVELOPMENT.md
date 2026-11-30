@@ -1329,8 +1329,18 @@ Java 只写 palette。纯 fp32（兼容性优先），Java↔Rust 走 Panama FFM
     独立的 Biome ID 输出通道与 Java 写回逻辑。
   结论：这是一个典型的"收益与工程量严重倒挂"的任务，正式结案。完整论证见
   §「借鉴官方 OpenCL 模块的优化点」🔴 同名条目的历史记录。
-- [ ] **多 Kernel 流水线（仅评估）**。除非实机探针发现某个 Shard 明显拖后腿，
-  否则维持单 Compute Pass；Vulkan 的提交/同步开销可能吃掉拆分收益。
+- [x] **多 Kernel 流水线 —— 2026-11-29 结案（无收益，不实施）**。
+  翻官方 CL 源码后确认：它的"5+ Kernel"不是"一个大 kernel 拆成 5 个并行跑"，
+  而是"按阶段拆"——`df_biome_multinoise_kernel` / `df_interpolator_buffer_prefill_kernel` /
+  `aquifer_data_prefill` / `df_cache2d_prefill_kernel` / `df_flatcache_prefill_kernel_N`
+  这些**预填充 kernel** 先把缓存建好，再用一个 `df_noise_kernel` 做主计算；彼此是
+  `clEnqueueNDRangeKernel` + `eventWaitList` 的严格依赖链，不是并行。
+  我们的多 shard（B/C/Inner/BlockOut）已经是多 pass 了（`executor.rs` 里每个 shard
+  一次 `begin_compute_pass`，WebGPU 只在 pass 之间保证 barrier），只是按**通道**拆
+  而不是按**阶段**拆——功能等价。真正流水线（不同 batch 的不同 shard 在 GPU 上
+  重叠）的前提是 GPU 有空闲算力，而 0.1.9 的 1x1 probe 显示 `idle=0~1%`、
+  `b=49~76`，GPU 已经 100% 喂满；拆 kernel 只会增加 Vulkan 提交开销
+  （`submit=0.1ms/batch` 已经很低），不会提速。详见 🔴 同名条目。
 
 ### 待测与验证计划（不属于版本功能）
 
@@ -1446,10 +1456,18 @@ Java 只写 palette。纯 fp32（兼容性优先），Java↔Rust 走 Panama FFM
     3. **WGSL 实现灾难**：多维最近邻查找在 WGSL 里只能暴力遍历，会导致 Shader
        膨胀（Mali 拒绝编译），且需额外开辟 Biome ID 输出通道。
   * 结论：**收益与工程量严重倒挂，正式结案。** 详见 🟡 0.1.10 待办同名条目。
-- [ ] **多 Kernel 流水线（暂缓/仅评估）**
-  * 官方用 Event 串联 5 个独立 Kernel。咱们目前是一个 Compute Pass 跑多个 Shard。
-  * **不建议盲目拆分**：Vulkan 的提交和同步开销可能吃掉拆分收益。除非实机
-    发现某个 Shard 明显拖后腿，否则维持现状。
+- [x] **多 Kernel 流水线 —— 2026-11-29 结案（无收益，不实施）**
+  * 官方用 Event 串联的不是"5 个并行的计算 kernel"，而是预填充链：
+    `df_biome_multinoise_kernel` / `df_interpolator_buffer_prefill_kernel` /
+    `aquifer_data_prefill` / `df_cache2d_prefill_kernel` / `df_flatcache_prefill_kernel_N`
+    先把缓存建好，最后才是一个 `df_noise_kernel` 做主计算。每个 kernel 都靠
+    `clEnqueueNDRangeKernel` 的 `eventWaitList` 串行，是严格依赖链。
+  * 我们的多 shard 已经是多 pass（`executor.rs` 每个 shard 一次
+    `begin_compute_pass`），WebGPU 只在 pass 之间保证 barrier——按通道拆而不是按
+    阶段拆，功能等价。真正流水线的收益前提是 GPU 有空闲算力，而 0.1.9 的 1x1
+    probe 显示 `idle=0~1%`、`b=49~76`，GPU 已经喂满；拆 kernel 只会增加 Vulkan
+    提交开销（当前 `submit=0.1ms/batch`），不会提速。
+  * 结论：**和 Biome 一样是"算完账纯亏"的任务，正式结案。**
 
 > **⚖️ 架构边界（2026-11 修订，原为"兼容性红线"）**
 >
