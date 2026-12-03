@@ -1342,6 +1342,104 @@ Java 只写 palette。纯 fp32（兼容性优先），Java↔Rust 走 Panama FFM
   `b=49~76`，GPU 已经 100% 喂满；拆 kernel 只会增加 Vulkan 提交开销
   （`submit=0.1ms/batch` 已经很低），不会提速。详见 🔴 同名条目。
 
+#### ⚪ 下游阶段扩展：SURFACE / CARVERS / FEATURES（2026-12-03 评估，未开工）
+
+NOISE 之后还剩三个阶段。这一组的问题不是「再加一个 pass」，而是「哪些阶段
+本来就不是纯函数」。结论按 1.21.1 源码 **加** 本仓库现状复核（Rust
+`codegen` / `executor`、Java `GpuNoiseSubmission`），不是纯 MC 侧推断；三项都
+不改区块状态依赖图，失败都能整段回退。
+
+| 阶段 | 判定 | 关键依据 | 顺序 |
+|---|---|---|---|
+| `SURFACE` | 可搬，但要先补两块基础设施 | 16×16 列扫描、只写自身区块；但 block 通道是固定 10 码、biome 的 3D Voronoi 没移植 | 1 |
+| `CARVERS` | 现有执行模型不匹配；先做 CPU 去冗余 | 无 atomics、无跨 invocation 状态、WGSL 无递归 | 2 |
+| `FEATURES` | 不做 | 世界读写、block entity、模板结构、共享 RNG 流 | — |
+
+**可直接复用**：`Pass` 枚举 + `plan_shards` + 每个 shard 一次 compute pass（pass
+之间才有 barrier，`executor.rs`）；`block_buf` 可以原地 `read_write`，不增加
+回读量；`octave_stack` / `perlin3d_with_perm` / `java_hash3`（= `RandomSplitter.split`）
+/ `xoro_next_float` 已在 `math_lib.wgsl`；侧带 buffer 有 `external_inputs`
+（binding 6）的现成模式。
+
+**当前缺口**：
+1. `GpuNoiseSubmission.writeBlocksFromGpu` 只认 10 个硬编码状态码（air / stone /
+   water / lava + 6 种矿），SURFACE 会产出 grass / sand / gravel / terracotta /
+   ice / snow / podzol / mud 等任意方块；
+2. `BiomeAccess.getBiome` 是 2×2×2 个 biome cell、8 路 `SeedMixer` 的 3D
+   Voronoi，`math_lib.wgsl` 里没有，而且会读到邻居区块；
+3. BlockOut 的 bind group 已经用满 8 个 storage buffer，Surface pass 需要自己
+   的 layout，没有余量再加；
+4. `WorldgenParams._pad[12]` 只剩 `[11]`，新参数必须走独立侧带。
+
+- [ ] **S-0（前置）把 `buildSurface` 拆成三段计时**。没有分母之前不写 WGSL。
+  - 注入点：`NoiseChunkGenerator.buildSurface` / `SurfaceBuilder.buildSurface`，
+    只在 `debug_stage_timing` 下计数，不改生成路径。
+  - 三段：**biome**（`BiomeAccess.getBiome` 次数与累计时间）、**规则树**
+    （`blockStateRule.tryApply` 次数与累计时间）、**方块扫描**
+    （`blockColumn.getState` / `setState`）。
+  - 同时记录每区块 `tryApply` / `getBiome` 次数，用来验证规则短路到底省不省
+    Voronoi（`initVerticalContext` 里 `biomeSupplier` 是 `Suppliers.memoize`，
+    只有走到 biome 谓词才会求值）。
+  - 场景：§11.9 同场景，Tectonic 1088 与 384 各跑一次。
+  - 判定门：SURFACE < 0.5 ms/chunk → 放弃；≥ 1.5 ms/chunk → 进 S-1；中间看
+    三段占比再定。
+- [ ] **S-1 把 block 通道升级为 per-dimension palette**。
+  - GPU 仍写 u32，但语义从「状态码」改成「palette 下标」；palette 前 10 项
+    保持现有 0..9 不变（矿脉路径完全不动），从 10 开始追加 surface rule 里
+    `SimpleBlockStateRule` 收集到的方块，去重后按 registry id 排序保证确定性。
+  - `writeBlocksFromGpu` 改成 `palette[idx]`，越界仍回退 `defaultBlock`。
+  - 验收：`debug_vanilla_ref` 下与原版逐块一致；`block_buf` 尺寸与回读量不变；
+    矿脉世界回归。
+  - 回退：只动 Java 数组与上传，单文件可回退。
+- [ ] **S-2 规则树 → 扁平指令表 + 静态 `surface.wgsl`**。
+  - 方法：walk `MaterialRules.MaterialRule` 的 record 树（17 种：
+    `sequence` / `condition` / `block` / `aboveY` / `aboveYWithStoneDepth` /
+    `biome` / `stoneDepth` / `water` / `waterWithStoneDepth` / `noiseThreshold` /
+    `verticalGradient` / `steepSlope` / `surface` / `hole` / `temperature` /
+    `terracottaBands` / `not`），编译成定长指令表（op, a, b, c），上传走新侧带
+    buffer（仿 binding 6）。新增 `Pass::Surface` 静态 shader：把 `block_buf`
+    bind 成 `read_write`，每个 invocation 一列，自上而下复刻 `buildSurface` 的
+    `q/r/s` 状态机；`WORLD_SURFACE_WG` 在 kernel 里从 block volume 直接算。
+  - S-2 只搬「不依赖 biome 的规则」：含 biome 的分支由 CPU 按方块预判，结果
+    作为侧带（每 chunk 16×height×16 个 u16，384 高约 196 KB，是这一步的主要
+    额外成本，也正是 S-3 要消掉的部分）。因此 S-2 的收益上限就是 S-0 里
+    「规则 + 扫描」两段的占比，biome 段不受益。
+  - post-process：复用 u32 高位（当前状态码只占低 4 位），bit31 =
+    `markBlockForPostProcessing`，避免再加一条回读通道。
+  - 回退：编译失败的规则（modded `MaterialCondition` / `MaterialRule`）→ 整个
+    维度回退 CPU，与 external 节点同策略。
+  - 验收：`debug_vanilla_ref` 逐块对拍（f32 边界差异要列出数量级，不承诺 0）；
+    Tectonic / Epic 地表正常；水边与岩浆的 post-processing 正常。
+- [ ] **S-3 移植 biome Voronoi（只有 S-2 收益够大才做）**。
+  - 方法：上传 chunk 周围 biome cell id（6×6×N，384 高约 3.5k u16/chunk），
+    WGSL 用 2×u32 模拟 `SeedMixer` 的 u64 运算，复刻 8 路最近邻；替换 S-2 的
+    「CPU 预算 biome」。
+  - 风险：`SeedMixer` 与平方距离是 f64，f32 在 cell 边界会翻转 biome → 换表层
+    方块。必须用对拍统计翻转率。
+  - 判定门：S-0 显示 biome 段占比 > 30%，且翻转率 < 0.01% 才做；否则保留 CPU。
+- [ ] **C-1 先量 CARVERS 的重复游走，再决定要不要 GPU**。
+  - 事实：`NoiseChunkGenerator.carve` 扫 17×17 邻区块取 `GenerationSettings`；
+    `canCarveBranch` 在走出目标区块邻域时提前终止，所以同一条 carver 会在它能
+    触及的多个目标区块里重跑。
+  - 方法：在 `Carver.carve` 入口按 `(carverSeed, chunkPos2)` 计数，统计每目标
+    区块的重跑倍数与 `carveAtPoint` 调用数，同时计 `aquiferSampler.apply` 占比。
+  - 若倍数 ≥ 2：先做 CPU 侧「每条 carver 只走一遍、把球心 scatter 到它能触及
+    的区块」。这会引入跨区块写，C2ME 的 CARVERS 锁半径要从 0 改成 1，需单独
+    评估吞吐。
+  - 只有 CPU 版仍占大头时，才考虑 GPU 只搬光栅化（CPU 走游走 → `(x,y,z,r)`
+    球心列表 → GPU 椭球填充 + `atomicOr` mask + 复用已上传的 aquifer 表）。
+    **游走本身不搬**：无递归、无跨 invocation 状态、发散极高。
+- [x] ~~**FEATURES 上 GPU**~~ **2026-12-03 结案：不做**。
+  - 执行器是「输入 buffer → 纯函数 → 输出 buffer」，FEATURES 要读世界（树判
+    空间、湖判四壁）、写世界（`blockStateWriteRadius(1)`，3×3 邻居）、建 block
+    entity、跑 loot table、按严格顺序消费一条 `ChunkRandom` 流。
+  - 46 种 `Feature`、127 个文件、模板/拼图结构；能拆的只有矿脉椭球和
+    `random_patch` 的 placement 数学，占比小、收益低。
+  - 与 `Biome` 上 GPU（0.1.9 已结案）同因：不是「没写」，是架构上不表达。
+
+执行顺序：S-0 →（按 S-0 数据决定）S-1 / S-2 → S-3；C-1 可并行，不依赖 GPU
+改动。S-0 是唯一既不动生成路径、也不动数据格式的一步，应当先做。
+
 ### 待测与验证计划（不属于版本功能）
 
 - [ ] Android 实机回归：0.1.6 引入的 external 上限、barrier split、通知时机都
