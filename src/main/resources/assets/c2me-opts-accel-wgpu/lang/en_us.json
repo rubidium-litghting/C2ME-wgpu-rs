@@ -22,6 +22,7 @@
   "c2me-opts-accel-wgpu.config.tristate.on": "On",
   "c2me-opts-accel-wgpu.config.tristate.off": "Off",
   "c2me-opts-accel-wgpu.config.hint": "Saved immediately; device settings reload when you switch saves",
+  "c2me-opts-accel-wgpu.config.hint_android": "Saved immediately; a backend change needs a restart, the rest applies on save switch",
   "c2me-opts-accel-wgpu.config.debug_button": "Debug options…",
   "c2me-opts-accel-wgpu.config.debug_title": "C2ME-wgpu-rs — debug options",
   "c2me-opts-accel-wgpu.config.debug_hint": "For troubleshooting. Leave the dumps empty unless asked.",

@@ -27,6 +27,7 @@ package com.rubidiumlighting.c2me.opts.accel.wgpu.client;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
+import com.rubidiumlighting.c2me.opts.accel.wgpu.NativeLoader;
 import com.rubidiumlighting.c2me.opts.accel.wgpu.WgpuThinBinding;
 import com.rubidiumlighting.c2me.opts.accel.wgpu.config.Config;
 import com.rubidiumlighting.c2me.opts.accel.wgpu.config.ConfigOption;
@@ -458,8 +459,16 @@ public class WgpuModMenuApi implements ModMenuApi {
             ctx.drawCenteredTextWithShadow(this.textRenderer,
                     Text.translatable("c2me-opts-accel-wgpu.config.batch_hint"),
                     this.width / 2, this.height - 56, 0x808080);
+            // On Android a backend switch cannot be applied by rebuilding the
+            // device: dropping a GLES device returns almost none of its memory,
+            // so building the other one exhausts the system. It is the one
+            // setting a save reload does not cover, and the generic "reloads on
+            // save switch" line would be wrong there, so Android gets its own
+            // wording.
             ctx.drawCenteredTextWithShadow(this.textRenderer,
-                    Text.translatable("c2me-opts-accel-wgpu.config.hint"),
+                    Text.translatable(NativeLoader.IS_ANDROID
+                            ? "c2me-opts-accel-wgpu.config.hint_android"
+                            : "c2me-opts-accel-wgpu.config.hint"),
                     this.width / 2, this.height - 44, 0x808080);
         }
     }

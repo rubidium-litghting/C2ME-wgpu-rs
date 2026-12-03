@@ -22,6 +22,7 @@
   "c2me-opts-accel-wgpu.config.tristate.on": "开",
   "c2me-opts-accel-wgpu.config.tristate.off": "关",
   "c2me-opts-accel-wgpu.config.hint": "立即保存；设备相关设置在切换存档时热重载",
+  "c2me-opts-accel-wgpu.config.hint_android": "立即保存；切换图形后端需重启游戏，其余设备设置在切换存档时生效",
   "c2me-opts-accel-wgpu.config.debug_button": "调试选项…",
   "c2me-opts-accel-wgpu.config.debug_title": "C2ME-wgpu-rs — 调试选项",
   "c2me-opts-accel-wgpu.config.debug_hint": "仅供排查问题；除非有人要求，否则保持留空。",
