@@ -1342,7 +1342,7 @@ Java 只写 palette。纯 fp32（兼容性优先），Java↔Rust 走 Panama FFM
   `b=49~76`，GPU 已经 100% 喂满；拆 kernel 只会增加 Vulkan 提交开销
   （`submit=0.1ms/batch` 已经很低），不会提速。详见 🔴 同名条目。
 
-#### ⚪ 下游阶段扩展：SURFACE / CARVERS / FEATURES（2026-12-03 评估，未开工）
+#### ⚪ 下游阶段扩展：SURFACE / CARVERS / FEATURES（2026-12-03 评估；S-0 完成、S-2a 验证后删除，CARVERS/FEATURES 未开工）
 
 NOISE 之后还剩三个阶段。这一组的问题不是「再加一个 pass」，而是「哪些阶段
 本来就不是纯函数」。结论按 1.21.1 源码 **加** 本仓库现状复核（Rust
@@ -1371,7 +1371,7 @@ NOISE 之后还剩三个阶段。这一组的问题不是「再加一个 pass」
    的 layout，没有余量再加；
 4. `WorldgenParams._pad[12]` 只剩 `[11]`，新参数必须走独立侧带。
 
-- [ ] **S-0（前置）把 `buildSurface` 拆成三段计时**。没有分母之前不写 WGSL。
+- [x] **S-0（前置）把 `buildSurface` 拆成三段计时**（2026-12-05 完成）。
   - 注入点：`NoiseChunkGenerator.buildSurface` / `SurfaceBuilder.buildSurface`，
     只在 `debug_stage_timing` 下计数，不改生成路径。
   - 三段：**biome**（`BiomeAccess.getBiome` 次数与累计时间）、**规则树**
@@ -1383,7 +1383,15 @@ NOISE 之后还剩三个阶段。这一组的问题不是「再加一个 pass」
   - 场景：§11.9 同场景，Tectonic 1088 与 384 各跑一次。
   - 判定门：SURFACE < 0.5 ms/chunk → 放弃；≥ 1.5 ms/chunk → 进 S-1；中间看
     三段占比再定。
-- [ ] **S-1 把 block 通道升级为 per-dimension palette**。
+  - **实测**（2026-12-05，Tectonic + Sodium 客户端，~4700 chunks 稳定段）：
+    `buildSurface≈104ms/chunk`，`biome≈12ms`（11%）、`rules≈92ms`（89%，
+    已扣 biome）、顶层 `tryApply≈50k/chunk`。`scan` 的 ×64 采样估计会报
+    ~260%，不能用于占比；以 `biome`/`rules` 为准。
+  - 结论：总量远超 1.5ms/chunk 门槛，但 89% 在规则树；`biome` 只占 11–12%，
+    低于 S-3 的 30% 门槛。`depth-time` 显示 `ruleIncl≈104ms` 里 null 返回
+    占 67%，深部 33+ 桶占 67%——瓶颈是 condition 求值，不是树遍历。
+- [x] ~~**S-1 把 block 通道升级为 per-dimension palette**~~ **不继续**：
+  单独做只省 ~1–2ms，原本只作为 S-2 的输出通道；S-2 关闭后没有理由。
   - GPU 仍写 u32，但语义从「状态码」改成「palette 下标」；palette 前 10 项
     保持现有 0..9 不变（矿脉路径完全不动），从 10 开始追加 surface rule 里
     `SimpleBlockStateRule` 收集到的方块，去重后按 registry id 排序保证确定性。
@@ -1391,7 +1399,18 @@ NOISE 之后还剩三个阶段。这一组的问题不是「再加一个 pass」
   - 验收：`debug_vanilla_ref` 下与原版逐块一致；`block_buf` 尺寸与回读量不变；
     矿脉世界回归。
   - 回退：只动 Java 数组与上传，单文件可回退。
-- [ ] **S-2 规则树 → 扁平指令表 + 静态 `surface.wgsl`**。
+- [x] ~~**S-2a 规则树扁平化 + CPU 解释器**~~ **2026-12-05 结案：不做**。
+  - 实现并验证：`FlatSurfaceRules` 把编译后的 `BlockStateRule` 树展平成平行
+    数组（Tectonic 285 节点），与 vanilla 逐调用对拍 5033 万次 0 不一致
+    （完整客户端 + Sodium + Tectonic）。
+  - 实测无收益：同场景、同 biome 环境（biome 每调用 2.10µs）下，flat 每次
+    `tryApply` 1.83µs vs vanilla 1.78µs，慢约 2.5%；深部三个桶
+    （33–64 / 65–128 / 129+，占 66% 时间）分别慢 3.3% / 1.3% / 1.6%。
+    每 chunk 还要多一次编译（~0.10ms）。
+  - 原因：见 S-0 的 `depth-time`——时间在 condition 求值，不在遍历；
+    解释器的 switch/数组开销打不过 JIT 内联的虚调用。**S-2 的前提不成立**，
+    CPU 扁平化路线关闭，代码已删除。
+- [x] ~~**S-2 规则树 → 扁平指令表 + 静态 `surface.wgsl`**~~ **不继续**。
   - 方法：walk `MaterialRules.MaterialRule` 的 record 树（17 种：
     `sequence` / `condition` / `block` / `aboveY` / `aboveYWithStoneDepth` /
     `biome` / `stoneDepth` / `water` / `waterWithStoneDepth` / `noiseThreshold` /
@@ -1410,7 +1429,9 @@ NOISE 之后还剩三个阶段。这一组的问题不是「再加一个 pass」
     维度回退 CPU，与 external 节点同策略。
   - 验收：`debug_vanilla_ref` 逐块对拍（f32 边界差异要列出数量级，不承诺 0）；
     Tectonic / Epic 地表正常；水边与岩浆的 post-processing 正常。
-- [ ] **S-3 移植 biome Voronoi（只有 S-2 收益够大才做）**。
+- [x] ~~**S-3 移植 biome Voronoi（只有 S-2 收益够大才做）**~~ **2026-12-05 结案：不做**。
+  - S-0 实测 biome 只占 `buildSurface` 的 11–12%，低于 30% 门槛；S-2 也已
+    关闭，没有需要替换的 CPU 预算 biome 路径。
   - 方法：上传 chunk 周围 biome cell id（6×6×N，384 高约 3.5k u16/chunk），
     WGSL 用 2×u32 模拟 `SeedMixer` 的 u64 运算，复刻 8 路最近邻；替换 S-2 的
     「CPU 预算 biome」。
@@ -1437,8 +1458,8 @@ NOISE 之后还剩三个阶段。这一组的问题不是「再加一个 pass」
     `random_patch` 的 placement 数学，占比小、收益低。
   - 与 `Biome` 上 GPU（0.1.9 已结案）同因：不是「没写」，是架构上不表达。
 
-执行顺序：S-0 →（按 S-0 数据决定）S-1 / S-2 → S-3；C-1 可并行，不依赖 GPU
-改动。S-0 是唯一既不动生成路径、也不动数据格式的一步，应当先做。
+执行顺序（2026-12-05 更新）：S-0 已完成；S-2a 验证后因无收益删除，S-1 / S-2 / S-3
+均不继续。C-1 可并行，不依赖 GPU 改动。
 
 ### 待测与验证计划（不属于版本功能）
 

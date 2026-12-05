@@ -7,6 +7,8 @@
     "MixinNewStatusHook",
     "MixinChunkGenerator",
     "MixinNoiseChunkGeneratorHeight",
+    "MixinSurfaceBuilderProbe",
+    "MixinBiomeAccessProbe",
     "ChunkAccessor",
     "InterpolatedNoiseSamplerAccessor",
     "SimplexNoiseSamplerAccessor",
