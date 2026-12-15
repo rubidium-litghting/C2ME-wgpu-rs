@@ -2268,6 +2268,47 @@ Chunky r=1000（16129 chunks），同种子、同预热：
 **教训**：在断言"差距是架构性的"之前，先确认自己这边没有低级浪费。
 `total` 里的每一项都要问一句"这份数据真的需要换个形状吗"。
 
+### 12.5 映射期直接切 blob（0.1.9 收尾）
+
+§12 之后还剩两处浪费，都属于同一类：数据已经躺在映射内存里，却先拷成
+CPU `Vec`，再从 `Vec` 拷进 blob。本节取代 12.2 里的 `raw_density` /
+`raw_block` 字段，其余结论不变。
+
+1. `StagingChain` 在 `try_finish_map` / `mark_ready` 里就整块 `to_vec()`
+   成 `cpu_data` 然后 `unmap`，于是 `decode_batch` 只能对着 CPU 副本再拷
+   一次 —— 每批多一次整块（~24 MiB block + density）拷贝。
+2. 方块 blob 走 `from_bytes(raw_block.clone())`：`raw_block` 本身是
+   `to_vec` 的产物，`clone` 拷第二次，`from_bytes` 内部拷第三次。
+
+改法：
+
+- 映射从 `begin_map` 活到 `recycle`：`StagingSlot.cpu_data` 换成
+  `mapped_size`，`get_data` 返回 `wgpu::BufferView`（`Deref<[u8]>`），
+  只有 `recycle` 才 `unmap()` 并清 `mapped_size`。顺序是硬约束：wgpu 在
+  还有活视图时 unmap 会 panic，所以 `decode_batch` 必须先返回、视图先 drop。
+- blob 组装上移到 executor：`ExecutedBatch` 直接带
+  `density_blob` / `block_blob: Option<ResultBlob>`，`decode_batch` 在
+  映射视图上切出两段，各自单次拷贝（`from_raw_payload` /
+  `from_raw_block`），C API 回调只是 `take()` 移动。
+- `finish_batch` 不再返 `Arc<ExecutedBatch>`：回调和 `SubmitBatch` 一律传
+  `ExecutedBatch`，只在同步入口（`execute_batch` / `request_chunks`）边界
+  包一次 `Arc`。少一次分配，也让所有权流转在签名上显式。
+
+顺带修掉一个旧 bug：`read_results` 原本用**整个映射长度**推算每通道 cell
+数，而映射里 density 后面还跟着 §3.5 的 block 状态。单 chunk 时无感，
+多 chunk 且有 block 输出时切帧会整体错位。现在只解前 `density_bytes` 字节
+（只影响离线测试路径，生产走 `raw` 分支）。
+
+验证：新增 raw / decoded 逐字节对照（`gpu_end_to_end_test` 比每 chunk
+payload + 16 个通道偏移；`block_out_executor_smoke` 用 real_router 比
+294912 个 block 状态字），`real_router_vs_vanilla` 仍通过。
+
+实机（2–3.5 chunks/批，含 block 输出）decode 0.22–0.54 ms/chunk，与改动前
+同口径的 0.22–0.39 ms/chunk 基本重合：省掉的是回调里那两次整块 `clone`，
+而 `decode` 现在多了 blob 头 + CRC32 的活，一进一出被抵掉了。也就是说这次
+改的是**拷贝次数**（block 从三份降到一份），不是可观测的耗时——和 §11 的
+结论一致，CPU 侧本就不是瓶颈，边际收益只能体现在常驻内存流量上。
+
 ---
 
 ## §13 C2ME `NewChunkStatus` 接入（0.1.7-alpha.1，阶段 1）

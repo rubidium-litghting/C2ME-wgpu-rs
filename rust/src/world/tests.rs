@@ -824,13 +824,70 @@ fn block_out_executor_smoke() {
     let exec = ExecutorThread::spawn(
         Arc::new(inst.device.clone()), Arc::new(inst.queue.clone()), Default::default()).unwrap();
     let batch = Batch { positions: vec![(0, 0), (1, 0), (0, 1)], max_priority: Priority::Normal, ..Batch::default() };
-    let r = exec.request_chunks(world.clone(), batch).unwrap();
+    let r = exec.request_chunks(world.clone(), batch.clone()).unwrap();
     println!("results={} block_data_len={}", r.results.len(), r.block_data.len());
     let mut hist = std::collections::BTreeMap::<u32, usize>::new();
     for &v in &r.block_data { *hist.entry(v).or_insert(0) += 1; }
     println!("block state histogram: {:?}", hist);
     assert!(!r.block_data.is_empty(), "block output empty");
 
+    // The block state is sliced out of the mapped staging buffer in the raw
+    // path; on the real router both paths have block output, so this is where
+    // that slicing is actually exercised.
+    let raw = exec.request_chunks_raw(world, batch).unwrap();
+    assert_raw_matches_decoded(&r, &raw);
+    println!("raw block blob matches decoded block state ({} words)",
+        r.block_data.len());
+
+}
+
+/// Compare the production (`raw`) blobs against the decoded per-chunk form.
+///
+/// The production path assembles both blobs straight out of the mapped staging
+/// buffer; the test path decodes the density into f32 per chunk and re-encodes
+/// it. Both must produce the same bytes: same payload per chunk, same channel
+/// offsets, same block-state words.
+fn assert_raw_matches_decoded(
+    decoded: &crate::scheduler::executor::ExecutedBatch,
+    raw: &crate::scheduler::executor::ExecutedBatch,
+) {
+    let density = raw.density_blob.as_ref().expect("raw path produced no density blob");
+    let raw_bytes = density.as_bytes();
+    let raw_payload = &raw_bytes[136..raw_bytes.len() - 4];
+    let chunks = raw.batch.positions.len();
+    assert_eq!(decoded.results.len(), chunks);
+    let per_chunk = raw_payload.len() / chunks;
+    assert!(per_chunk > 0);
+
+    for (i, pos) in raw.batch.positions.iter().enumerate() {
+        let key = ((pos.0 as i64) << 32) | (pos.1 as i64 & 0xFFFFFFFF);
+        let chunk = decoded.results.get(&key).expect("missing decoded chunk");
+        let bytes = chunk.as_bytes();
+        assert_eq!(
+            &bytes[136..bytes.len() - 4],
+            &raw_payload[i * per_chunk..(i + 1) * per_chunk],
+            "density payload differs for chunk {i}"
+        );
+        for ch in 0..16 {
+            assert_eq!(
+                chunk.channel_offset(ch),
+                density.channel_offset(ch),
+                "channel {ch} offset differs for chunk {i}"
+            );
+        }
+    }
+
+    // Both paths must agree on whether the router emits block state at all,
+    // and the raw blob is just the 8-byte header followed by those words.
+    assert_eq!(raw.block_blob.is_some(), !decoded.block_data.is_empty());
+    if let Some(block) = raw.block_blob.as_ref() {
+        let bytes = block.as_bytes();
+        let words: Vec<u32> = bytes[8..]
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(words, decoded.block_data);
+    }
 }
 
 #[test]
@@ -898,15 +955,21 @@ fn gpu_end_to_end_test() {
     .unwrap();
 
     let batch = Batch {
-        positions: vec![(0, 0)],
+        positions: vec![(0, 0), (1, 0), (0, 1)],
         max_priority: Priority::Normal,
         ..Batch::default()
     };
 
-    let result = executor.request_chunks(world_arc, batch).unwrap();
-    assert!(!result.results.is_empty());
-    let blob_result = result.results.values().next().unwrap();
-    assert!(blob_result.verify_crc());
+    // Decoded (offline-test) path: one blob per chunk.
+    let result = executor.request_chunks(world_arc.clone(), batch.clone()).unwrap();
+    assert_eq!(result.results.len(), 3);
+    assert!(result.results.values().all(|b| b.verify_crc()));
+
+    // Production path: the executor builds the blobs straight from the mapped
+    // staging buffer. The per-chunk payloads must be byte-identical to the
+    // decoded ones, so a slicing or offset mistake cannot slip through.
+    let raw = executor.request_chunks_raw(world_arc, batch.clone()).unwrap();
+    assert_raw_matches_decoded(&result, &raw);
     println!("✅ GPU 端到端测试通过！");
 }
 

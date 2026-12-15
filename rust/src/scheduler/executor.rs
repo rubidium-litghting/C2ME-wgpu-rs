@@ -115,8 +115,6 @@ impl Default for ExecutorConfig {
 pub struct ExecutedBatch {
     pub batch: Batch,
     pub dispatch_time: Duration,
-    /// Number of density channels actually read back (2 for the real router).
-    pub out_channels: usize,
 
     // ── test path (`finish_batch` with raw = false) ──────────────────
     /// Per-chunk decoded results, keyed by packed chunk position. Used by the
@@ -126,14 +124,13 @@ pub struct ExecutedBatch {
     pub block_data: Vec<u32>,
 
     // ── production path (`finish_batch` with raw = true) ─────────────
-    /// Density readback exactly as the GPU wrote it: chunk-major, channels
-    /// contiguous within each chunk, f32 little-endian. This is byte-identical
-    /// to the layout `ResultBlob::from_f32_data` expects, so the Java-facing
-    /// blob can be assembled from it without decoding and re-encoding.
-    pub raw_density: Vec<u8>,
-    /// Per-block state bytes, u32 LE per block, chunk-major. Same content as
-    /// `block_data` but already in the form the blob needs.
-    pub raw_block: Vec<u8>,
+    /// Java-facing density blob, assembled straight out of the mapped staging
+    /// buffer (one copy: header + payload + CRC). `None` when the mapping
+    /// yielded no bytes, in which case the C API publishes an empty blob.
+    pub density_blob: Option<ResultBlob>,
+    /// §3.5 per-block state blob, copied out of the same mapping (one copy:
+    /// 8-byte header + payload).
+    pub block_blob: Option<ResultBlob>,
 }
 
 /// A submitted batch whose output is being mapped asynchronously.
@@ -159,14 +156,34 @@ struct PreparedBatch {
 
 /// Readback of one batch, in whichever form the caller asked for.
 ///
-/// `raw` batches fill the two `raw_*` vectors and leave `results`/`block_data`
+/// `raw` batches fill the two blob slots and leave `results`/`block_data`
 /// empty; decoded (test) batches do the opposite.
 #[derive(Default)]
 struct DecodedBatch {
     results: FxHashMap<i64, ResultBlob>,
     block_data: Vec<u32>,
-    raw_density: Vec<u8>,
-    raw_block: Vec<u8>,
+    density_blob: Option<ResultBlob>,
+    block_blob: Option<ResultBlob>,
+}
+
+/// Byte offset of each channel inside the compact per-chunk density payload.
+///
+/// The staging layout is chunk-major: per chunk, `out_channels` contiguous
+/// `cells × f32` runs. Deriving the stride from the read-back size keeps this
+/// in sync with the shape the shader was built for.
+fn density_channel_offsets(
+    out_channels: usize,
+    density_bytes: usize,
+    chunks: usize,
+) -> [u64; 16] {
+    let mut offsets = [0u64; 16];
+    let out_channels = out_channels.max(1);
+    let chunks = chunks.max(1);
+    let cells_per_channel_bytes = (density_bytes / chunks / out_channels) as u64;
+    for (ch, offset) in offsets.iter_mut().enumerate().take(out_channels.min(16)) {
+        *offset = ch as u64 * cells_per_channel_bytes;
+    }
+    offsets
 }
 
 /// One set of per-batch input buffers.
@@ -558,7 +575,7 @@ impl SingleBatchExecutor {
         let prepared = self.prepare_batch(world, batch)?;
         self.wait_for_batch(&prepared);
         // Tests read the per-chunk map, so this path keeps the decoded form.
-        self.finish_batch(prepared, false)
+        self.finish_batch(prepared, false).map(Arc::new)
     }
 
     /// Block until the batch's mapping completes. `try_finish_map` checks the
@@ -866,16 +883,16 @@ impl SingleBatchExecutor {
     /// have driven its mapping to completion first.
     ///
     /// `raw = true` is the production path: the staging buffer already holds
-    /// exactly the bytes the Java-facing blob needs, so they are sliced out
-    /// once instead of being decoded into `Vec<f32>` per chunk, re-serialised
-    /// by the C callback, and decoded again. That round trip used to copy
-    /// ~24 MiB of block data and the full density readback four extra times
-    /// per batch.
+    /// exactly the bytes the Java-facing blobs need, so each blob is built
+    /// directly from the mapped range (one copy) instead of being decoded into
+    /// `Vec<f32>` per chunk, re-serialised by the C callback, and decoded
+    /// again. That round trip used to copy ~24 MiB of block data and the full
+    /// density readback four extra times per batch.
     ///
     /// `raw = false` keeps the per-chunk `ResultBlob` map, which the offline
     /// tests read directly.
     fn finish_batch(&mut self, prepared: PreparedBatch, raw: bool)
-        -> Result<Arc<ExecutedBatch>, String> {
+        -> Result<ExecutedBatch, String> {
         let PreparedBatch {
             batch, buf_set, slot_handle, out_channels, density_bytes,
             block_bytes, has_block, prof, t0, t_submit, encode_ms, submit_ms,
@@ -905,15 +922,14 @@ impl SingleBatchExecutor {
                 dispatch_time.as_secs_f64() * 1e3);
         }
 
-        Ok(Arc::new(ExecutedBatch {
+        Ok(ExecutedBatch {
             batch,
             dispatch_time,
-            out_channels,
             results: decoded.results,
             block_data: decoded.block_data,
-            raw_density: decoded.raw_density,
-            raw_block: decoded.raw_block,
-        }))
+            density_blob: decoded.density_blob,
+            block_blob: decoded.block_blob,
+        })
     }
 
     /// Turn the mapped staging bytes into the shape [`ExecutedBatch`] needs.
@@ -932,22 +948,33 @@ impl SingleBatchExecutor {
     ) -> Result<DecodedBatch, String> {
         let mut decoded = DecodedBatch::default();
         if raw {
-            // One copy out of the mapped staging buffer, then one more for the
-            // block half. Nothing is decoded.
-            if let Some(d) = self.staging.get_data(slot_handle) {
-                let den_end = density_bytes.min(d.len());
-                decoded.raw_density = d[..den_end].to_vec();
-                if has_block && d.len() >= density_bytes + block_bytes {
-                    decoded.raw_block =
-                        d[density_bytes..density_bytes + block_bytes].to_vec();
+            // The mapping is still live (try_finish_map keeps it), so each
+            // blob is assembled straight out of GPU memory: one copy, no
+            // intermediate Vec and no second pass over the bytes.
+            if let Some(mapped) = self.staging.get_data(slot_handle) {
+                let data: &[u8] = &mapped;
+                let den_end = density_bytes.min(data.len());
+                if den_end > 0 {
+                    let offsets = density_channel_offsets(
+                        out_channels, den_end, batch.positions.len());
+                    decoded.density_blob = Some(ResultBlob::from_raw_payload(
+                        &data[..den_end], offsets, batch.positions.len() as u16));
+                }
+                if has_block
+                    && block_bytes > 0
+                    && data.len() >= density_bytes + block_bytes
+                {
+                    decoded.block_blob = Some(ResultBlob::from_raw_block(
+                        &data[density_bytes..density_bytes + block_bytes]));
                 }
             }
         } else {
-            decoded.results = self.read_results(batch, slot_handle, out_channels)?;
+            decoded.results =
+                self.read_results(batch, slot_handle, out_channels, density_bytes)?;
             if has_block {
-                if let Some(d) = self.staging.get_data(slot_handle) {
-                    if d.len() >= density_bytes + block_bytes {
-                        decoded.block_data = d[density_bytes..density_bytes + block_bytes]
+                if let Some(data) = self.staging.get_data(slot_handle) {
+                    if data.len() >= density_bytes + block_bytes {
+                        decoded.block_data = data[density_bytes..density_bytes + block_bytes]
                             .chunks_exact(4)
                             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
                             .collect();
@@ -1178,9 +1205,13 @@ impl SingleBatchExecutor {
         batch: &Batch,
         slot_handle: SlotHandle,
         out_channels: usize,
+        density_bytes: usize,
     ) -> Result<FxHashMap<i64, ResultBlob>, String> {
-        let data: &[u8] = self.staging.get_data(slot_handle)
+        let view = self.staging.get_data(slot_handle)
             .ok_or_else(|| "failed to get staging data".to_string())?;
+        // Only the density half is f32 density; the block state copied after it
+        // is u32 and must not shift the per-chunk framing.
+        let data: &[u8] = &view[..density_bytes.min(view.len())];
 
         // Convert bytes to f32
         let f32s: Vec<f32> = data
@@ -1189,7 +1220,7 @@ impl SingleBatchExecutor {
             .collect();
 
         let mut result_map = FxHashMap::default();
-        // Derive cells-per-channel from the staging size so this stays in
+        // Derive cells-per-channel from the density size so this stays in
         // sync with the shader's shape (5*97*5 before, 5*49*5 after the
         // vertical-cell-height fix). total = num_chunks*16*CPC*4 bytes.
         let nc = batch.positions.len().max(1);
@@ -1250,7 +1281,7 @@ enum ExecutorMessage {
         /// reply channel lets `submit_async` return without a second thread:
         /// the old design spawned one thread per batch just to block on the
         /// reply and copy it elsewhere.
-        on_done: Box<dyn FnOnce(Result<Arc<ExecutedBatch>, String>) + Send>,
+        on_done: Box<dyn FnOnce(Result<ExecutedBatch, String>) + Send>,
     },
     Shutdown,
 }
@@ -1355,6 +1386,30 @@ impl ExecutorThread {
 
         reply_rx.recv()
             .map_err(|_| "executor reply channel closed".to_string())?
+            .map(Arc::new)
+    }
+
+    /// Test-only counterpart of [`Self::request_chunks`] that runs the
+    /// production (`raw`) path, so tests can check the assembled blobs against
+    /// the decoded payload byte for byte.
+    #[cfg(test)]
+    pub fn request_chunks_raw(
+        &self,
+        world: Arc<WorldContext>,
+        batch: Batch,
+    ) -> Result<ExecutedBatch, String> {
+        let (reply_tx, reply_rx) = channel::bounded(1);
+        self.sender.send(ExecutorMessage::SubmitBatch {
+            world,
+            batch,
+            raw: true,
+            on_done: Box::new(move |r| {
+                let _ = reply_tx.send(r);
+            }),
+        }).map_err(|_| "executor channel closed".to_string())?;
+
+        reply_rx.recv()
+            .map_err(|_| "executor reply channel closed".to_string())?
     }
 
     /// Enqueue a batch without waiting for it. `on_done` runs on the executor
@@ -1364,7 +1419,7 @@ impl ExecutorThread {
         &self,
         world: Arc<WorldContext>,
         batch: Batch,
-        on_done: impl FnOnce(Result<Arc<ExecutedBatch>, String>) + Send + 'static,
+        on_done: impl FnOnce(Result<ExecutedBatch, String>) + Send + 'static,
     ) -> Result<(), String> {
         self.sender.send(ExecutorMessage::SubmitBatch {
             world,
@@ -1411,7 +1466,7 @@ impl ExecutorThread {
         // here rather than inside PreparedBatch: finish_batch consumes the
         // batch, and the callback must survive that move to be invoked after.
         let mut in_flight: std::collections::VecDeque<
-            (PreparedBatch, bool, Box<dyn FnOnce(Result<Arc<ExecutedBatch>, String>) + Send>)
+            (PreparedBatch, bool, Box<dyn FnOnce(Result<ExecutedBatch, String>) + Send>)
         > = std::collections::VecDeque::new();
 
         loop {

@@ -90,20 +90,22 @@ impl ResultBlob {
         Self { data: v }
     }
 
-    /// Returns (data_ptr, data_len). Transfers ownership of the backing
-    /// buffer to the caller, which MUST reclaim it via `free_raw_parts`
-    /// (exposed to Java as `c2me_wgpu_free_result_blob`) or it leaks.
-    /// Wrap raw bytes as a blob (same 8-byte header layout, magic/version).
-    /// Used for the §3.5 per-block state blob, which Java reads as raw u32s.
-    pub fn from_bytes(bytes: Vec<u8>) -> Self {
-        let mut v = Vec::<u8>::with_capacity(8 + bytes.len());
+    /// Wrap a payload that needs only the 8-byte header (magic, version,
+    /// chunk count) and no channel offsets or CRC — the §3.5 per-block state
+    /// blob. Header and payload go into one buffer, so the payload is copied
+    /// exactly once.
+    pub fn from_raw_block(payload: &[u8]) -> Self {
+        let mut v = Vec::<u8>::with_capacity(8 + payload.len());
         v.extend_from_slice(&MAGIC.to_le_bytes());
         v.extend_from_slice(&VERSION.to_le_bytes());
         v.extend_from_slice(&1u16.to_le_bytes()); // chunk_count placeholder
-        v.extend_from_slice(&bytes);
+        v.extend_from_slice(payload);
         Self { data: v }
     }
 
+    /// Returns (data_ptr, data_len). Transfers ownership of the backing
+    /// buffer to the caller, which MUST reclaim it via `free_raw_parts`
+    /// (exposed to Java as `c2me_wgpu_free_result_blob`) or it leaks.
     pub fn into_raw_parts(self) -> (*mut u8, usize) {
         // into_boxed_slice shrinks capacity to len, so free_raw_parts can
         // rebuild an exact Box<[u8]> without tracking capacity separately.
@@ -199,5 +201,19 @@ mod tests {
         assert_eq!(magic, MAGIC);
         let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
         assert_eq!(version, VERSION);
+    }
+
+    /// The block blob is header + payload verbatim: Java skips the 8-byte
+    /// header and reads u32s from there, so the payload must not be touched.
+    #[test]
+    fn from_raw_block_prepends_the_header_only() {
+        let payload: Vec<u8> = (0..64u32).flat_map(|v| v.to_le_bytes()).collect();
+        let blob = ResultBlob::from_raw_block(&payload);
+        let bytes = blob.as_bytes();
+        assert_eq!(bytes.len(), 8 + payload.len());
+        assert_eq!(&bytes[8..], payload.as_slice());
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), MAGIC);
+        assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), VERSION);
+        assert_eq!(u16::from_le_bytes(bytes[6..8].try_into().unwrap()), 1);
     }
 }

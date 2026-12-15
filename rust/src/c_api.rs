@@ -770,7 +770,6 @@ pub unsafe extern "C" fn c2me_wgpu_request_chunks(
         block: Mutex::new(None),
     });
     // Shape-dependent per-chunk cell count, computed before the move.
-    let cells_per_channel_units: u64 = world_arc.cells_per_chunk() as u64;
     let cells_per_chunk = world_arc.cells_per_chunk();
     // BlockOut writes one u32 per block, `16 * height * 16` per chunk.
     let blocks_per_chunk = 16usize * world_arc.shape().height.max(1) as usize * 16;
@@ -792,7 +791,7 @@ pub unsafe extern "C" fn c2me_wgpu_request_chunks(
 
     let req_bg = Arc::clone(&req);
     let submitted = executor.submit_async(world_arc, batch, move |executor_result| {
-        let executed = match executor_result {
+        let mut executed = match executor_result {
             Ok(e) => e,
             Err(_e) => {
                 // Cannot use err_buf from here; signal via status.
@@ -801,33 +800,10 @@ pub unsafe extern "C" fn c2me_wgpu_request_chunks(
             }
         };
 
-        // The executor hands back the density readback exactly as the GPU
-        // wrote it — chunk-major, channels contiguous per chunk, f32 LE —
-        // which is the payload layout ResultBlob expects. Assembling the blob
-        // from those bytes directly avoids decoding to Vec<f32> per chunk and
-        // re-serialising (four extra ~24 MiB copies per batch).
-        let out_channels = executed.out_channels.max(1);
-        let num_chunks = executed.batch.positions.len();
-        // Density bytes per chunk in the staging layout.
-        let density_per_chunk = if num_chunks > 0 {
-            executed.raw_density.len() / num_chunks
-        } else { 0 };
-        let cells_per_channel_bytes = if out_channels > 0 {
-            density_per_chunk / out_channels
-        } else { 0 };
-        let _ = cells_per_channel_units; // retained for the cells-per-chunk shape
-
-        let mut combined_offsets = [0u64; 16];
-        for ch in 0..out_channels {
-            combined_offsets[ch] = (ch * cells_per_channel_bytes) as u64;
-        }
-
-        let result_blob = if executed.raw_density.is_empty() {
-            ResultBlob::new_empty()
-        } else {
-            ResultBlob::from_raw_payload(
-                &executed.raw_density, combined_offsets, num_chunks as u16)
-        };
+        // The executor already assembled both blobs from the mapped staging
+        // buffer (one copy each), so publishing them here is a move.
+        let result_blob = executed.density_blob.take()
+            .unwrap_or_else(ResultBlob::new_empty);
         match req_bg.result.lock() {
             Ok(mut slot) => *slot = Some(result_blob),
             Err(_) => {
@@ -835,10 +811,10 @@ pub unsafe extern "C" fn c2me_wgpu_request_chunks(
                 return;
             }
         }
-        // §3.5 block-state bytes, already u32 LE and chunk-major.
-        if !executed.raw_block.is_empty() {
+        // §3.5 block-state bytes, u32 LE and chunk-major.
+        if let Some(block_blob) = executed.block_blob.take() {
             match req_bg.block.lock() {
-                Ok(mut slot) => *slot = Some(ResultBlob::from_bytes(executed.raw_block.clone())),
+                Ok(mut slot) => *slot = Some(block_blob),
                 Err(_) => {
                     req_bg.status.store(STATUS_ERROR, Ordering::Release);
                     return;
