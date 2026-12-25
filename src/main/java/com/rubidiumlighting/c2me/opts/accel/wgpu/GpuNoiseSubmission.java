@@ -67,6 +67,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.AquiferImplAccessor;
 import com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.NoiseChunkGeneratorInvoker;
+import com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.StructureWeightSamplerAccessor;
 import com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.XoroshiroSplitterAccessor;
 
 /**
@@ -616,16 +617,9 @@ public final class GpuNoiseSubmission {
         if (!hasStruct) return;
         var sw = StructureWeightSampler
                 .createStructureWeightSampler(sa, chunk.getPos());
-        var pit = sw.pieceIterator;
-        List<StructureWeightSampler.Piece> pieces =
-                new ArrayList<>();
-        while (pit.hasNext()) pieces.add(pit.next());
-        pit.back(Integer.MAX_VALUE);
-        var jit = sw.junctionIterator;
-        List<JigsawJunction> juncs =
-                new ArrayList<>();
-        while (jit.hasNext()) juncs.add(jit.next());
-        jit.back(Integer.MAX_VALUE);
+        var acc = (StructureWeightSamplerAccessor) sw;
+        List<StructureWeightSampler.Piece> pieces = acc.c2me$getPieces();
+        List<JigsawJunction> juncs = acc.c2me$getJunctions();
         if (pieces.isEmpty() && juncs.isEmpty()) return;
 
         int n = 2 + pieces.size() * 8 + juncs.size() * 3;
@@ -674,17 +668,9 @@ public final class GpuNoiseSubmission {
         long sHi = splitter.c2me$getSeedHi();
 
         // Warm up every cell (MC fills waterLevels lazily on first apply).
+        // 1.21.11: getWaterLevel(int) takes the flat cell index directly.
         for (int idx = 0; idx < wl.length; idx++) {
-            int ci = idx % sizeX;
-            int ck = (idx / sizeX) % sizeZ;
-            int cj = idx / (sizeX * sizeZ);
-            int cx = startX + ci, cy = startY + cj, cz = startZ + ck;
-            long h = MathHelper.hashCode(cx, cy, cz);
-            var rr = new Xoroshiro128PlusPlusRandom(h ^ sLo, sHi);
-            int bx = cx * 16 + rr.nextInt(10);
-            int by = cy * 12 + rr.nextInt(9);
-            int bz = cz * 16 + rr.nextInt(10);
-            a.invokeGetWaterLevel(BlockPos.asLong(bx, by, bz));
+            a.invokeGetWaterLevel(idx);
         }
 
         java.nio.ByteBuffer tb = java.nio.ByteBuffer.allocate(24 + wl.length * 8)
@@ -905,7 +891,7 @@ public final class GpuNoiseSubmission {
                 decompileOne(c.erosion()),
                 decompileOne(c.depth()),
                 decompileOne(c.ridges()),
-                decompileOne(c.initialDensityWithoutJaggedness()),
+                decompileOne(c.preliminarySurfaceLevel()),
                 decompileOne(c.finalDensity()),
                 decompileOne(c.veinToggle()),
                 decompileOne(c.veinRidged()),

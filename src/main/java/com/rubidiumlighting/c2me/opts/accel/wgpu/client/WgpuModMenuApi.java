@@ -174,14 +174,14 @@ public class WgpuModMenuApi implements ModMenuApi {
                                     (btn, v) -> setField(f, v));
                     case TRI_STATE -> {
                         Boolean cur = (Boolean) f.get(cfg);
+                        int initial = cur == null ? -1 : (cur ? 1 : 0);
                         yield CyclingButtonWidget.<Integer>builder(v -> Text.translatable(
                                         switch (v) {
                                             case 1 -> "c2me-opts-accel-wgpu.config.tristate.on";
                                             case 0 -> "c2me-opts-accel-wgpu.config.tristate.off";
                                             default -> "c2me-opts-accel-wgpu.config.tristate.auto";
-                                        }))
+                                        }), initial)
                                 .values(List.of(-1, 1, 0))
-                                .initially(cur == null ? -1 : (cur ? 1 : 0))
                                 .omitKeyText()
                                 .build(ctrlX, y, ctrlW, ROW_H, Text.empty(),
                                         (btn, v) -> setField(f, v == -1 ? null : (v == 1)));
@@ -216,9 +216,9 @@ public class WgpuModMenuApi implements ModMenuApi {
             int cur = f.getInt(cfg);
             int pos = values.indexOf(cur);
             return CyclingButtonWidget.<Integer>builder(
-                            v -> Text.translatable("c2me-opts-accel-wgpu.config.batch." + v))
+                            v -> Text.translatable("c2me-opts-accel-wgpu.config.batch." + v),
+                            pos >= 0 ? cur : 1)
                     .values(values)
-                    .initially(pos >= 0 ? cur : 1)
                     .omitKeyText()
                     .build(x, y, w, ROW_H, Text.empty(),
                             (btn, v) -> setField(f, v));
@@ -281,9 +281,9 @@ public class WgpuModMenuApi implements ModMenuApi {
             int cur = f.getInt(cfg);
             int pos = indices.indexOf(cur);
             return CyclingButtonWidget.<Integer>builder(
-                            v -> Text.literal(names.get(Math.max(0, indices.indexOf(v)))))
+                            v -> Text.literal(names.get(Math.max(0, indices.indexOf(v)))),
+                            pos >= 0 ? cur : -1)
                     .values(indices)
-                    .initially(pos >= 0 ? cur : -1)
                     .omitKeyText()
                     .build(x, y, w, ROW_H, Text.empty(),
                             (btn, v) -> setField(f, v));
@@ -321,9 +321,9 @@ public class WgpuModMenuApi implements ModMenuApi {
             }
             int pos = values.indexOf(cur);
             return CyclingButtonWidget.<Integer>builder(
-                            v -> Text.literal(names.get(Math.max(0, values.indexOf(v)))))
+                            v -> Text.literal(names.get(Math.max(0, values.indexOf(v)))),
+                            pos >= 0 ? cur : -1)
                     .values(values)
-                    .initially(pos >= 0 ? cur : -1)
                     .omitKeyText()
                     .build(x, y, w, ROW_H, Text.empty(),
                             (btn, v) -> setField(f, v));

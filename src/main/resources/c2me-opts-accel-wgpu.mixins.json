@@ -15,7 +15,8 @@
     "ChunkNoiseSamplerAccessor",
     "NoiseChunkGeneratorInvoker",
     "AquiferImplAccessor",
-    "XoroshiroSplitterAccessor"
+    "XoroshiroSplitterAccessor",
+    "StructureWeightSamplerAccessor"
   ],
   "client": [
     "client.MixinMinecraftClientNotify",

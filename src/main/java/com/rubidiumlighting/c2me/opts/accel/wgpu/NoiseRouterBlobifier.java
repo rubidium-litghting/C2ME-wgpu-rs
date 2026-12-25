@@ -196,7 +196,13 @@ public class NoiseRouterBlobifier {
         writeDF(buf, router.erosion());
         writeDF(buf, router.depth());
         writeDF(buf, router.ridges());
-        writeDF(buf, router.initialDensityWithoutJaggedness());
+        // Channel 10 (preliminarySurfaceLevel) is not consumed by any WGSL
+        // shard in the 1.21.11 sharded layout (shards start at finalDensity,
+        // ch11). Serialise a constant here instead of walking the tree: the
+        // vanilla 1.21.11 channel contains FindTopSurface, which would
+        // otherwise turn into a CPU-evaluated external slot sampled for every
+        // corner cell of every chunk even though its values are never read.
+        writeConstant(buf, 0.0f);
         writeDF(buf, router.finalDensity());
         writeDF(buf, router.veinToggle());
         writeDF(buf, router.veinRidged());
@@ -327,6 +333,13 @@ public class NoiseRouterBlobifier {
                     writeDF(buf, in);
                 }
                 case SQUEEZE -> { buf.put((byte) 0x25); writeDF(buf, in); }
+                case INVERT -> {
+                    // MC 1.21.11: x -> 1.0 / x
+                    buf.put(TAG_DIV);
+                    buf.put(TAG_CONSTANT);
+                    buf.putFloat(1.0f);
+                    writeDF(buf, in);
+                }
             }
             return;
         }

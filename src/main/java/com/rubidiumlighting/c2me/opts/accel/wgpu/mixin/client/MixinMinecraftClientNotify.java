@@ -67,7 +67,6 @@ public class MixinMinecraftClientNotify {
 
     @Inject(method = "joinWorld", at = @At("HEAD"))
     private void c2me$onSaveSwitch(net.minecraft.client.world.ClientWorld world,
-                                   net.minecraft.client.gui.screen.DownloadingTerrainScreen.WorldEntryReason reason,
                                    CallbackInfo ci) {
         // Fires before the new world's chunks start generating. That is the
         // one moment where no GPU batch can be in flight, so the instance may
@@ -93,7 +92,6 @@ public class MixinMinecraftClientNotify {
 
     @Inject(method = "joinWorld", at = @At("RETURN"))
     private void c2me$notifyOnJoin(net.minecraft.client.world.ClientWorld world,
-                                   net.minecraft.client.gui.screen.DownloadingTerrainScreen.WorldEntryReason reason,
                                    CallbackInfo ci) {
         MinecraftClient mc = (MinecraftClient) (Object) this;
         if (mc.inGameHud == null) return;

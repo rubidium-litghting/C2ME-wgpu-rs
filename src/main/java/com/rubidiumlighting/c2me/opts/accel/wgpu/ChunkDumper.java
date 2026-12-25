@@ -28,11 +28,14 @@ import com.rubidiumlighting.c2me.opts.accel.wgpu.config.Config;
 
 import com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.AquiferImplAccessor;
 import com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.ChunkNoiseSamplerAccessor;
+import com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.StructureWeightSamplerAccessor;
 import com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.XoroshiroSplitterAccessor;
 import net.minecraft.block.BlockState;
+import net.minecraft.structure.JigsawJunction;
 import net.minecraft.world.chunk.Chunk;
 
 import java.nio.ByteBuffer;
+import java.util.List;
 import net.minecraft.world.chunk.ChunkSection;
 import net.minecraft.world.gen.StructureWeightSampler;
 import net.minecraft.world.gen.noise.NoiseConfig;
@@ -131,7 +134,7 @@ public final class ChunkDumper {
         try {
             StringBuilder sb = new StringBuilder();
             int bottom = chunk.getBottomY();
-            int top = chunk.getTopY();
+            int top = bottom + chunk.getHeight();
             for (int y = bottom; y < top; y++) {
                 int si = chunk.getSectionIndex(y);
                 if (si < 0 || si >= chunk.getSectionArray().length) continue;
@@ -166,11 +169,11 @@ public final class ChunkDumper {
             sb.append("CHUNK ").append(chunk.getPos().x).append(' ')
               .append(chunk.getPos().z).append('\n');
             // pieces
-            var pit = sw.pieceIterator;
+            var acc = (StructureWeightSamplerAccessor) sw;
+            List<StructureWeightSampler.Piece> pieces = acc.c2me$getPieces();
             int np = 0;
             StringBuilder pb = new StringBuilder();
-            while (pit.hasNext()) {
-                var pc = pit.next();
+            for (var pc : pieces) {
                 var box = pc.box();
                 String ad = pc.terrainAdjustment().name();
                 pb.append(box.getMinX()).append(' ').append(box.getMinY()).append(' ')
@@ -179,19 +182,16 @@ public final class ChunkDumper {
                   .append(ad).append(' ').append(pc.groundLevelDelta()).append('\n');
                 np++;
             }
-            pit.back(Integer.MAX_VALUE);
             sb.append("PIECE ").append(np).append('\n').append(pb);
             // junctions
-            var jit = sw.junctionIterator;
+            List<JigsawJunction> junctions = acc.c2me$getJunctions();
             int nj = 0;
             StringBuilder jb = new StringBuilder();
-            while (jit.hasNext()) {
-                var jn = jit.next();
+            for (var jn : junctions) {
                 jb.append(jn.getSourceX()).append(' ').append(jn.getSourceGroundY())
                   .append(' ').append(jn.getSourceZ()).append('\n');
                 nj++;
             }
-            jit.back(Integer.MAX_VALUE);
             sb.append("JUNC ").append(nj).append('\n').append(jb);
             // per-block beard (full chunk)
             int minY = -64, height = 384;
@@ -247,21 +247,10 @@ public final class ChunkDumper {
             // 才填），GPU 需要完整表。用 seedLo/seedHi 算每 cell 的
             // blockPosition，再调 getWaterLevel 触发 getFluidLevel。
             {
-                long[] seed = seedWords(a);
-                long sLo = seed[0], sHi = seed[1];
+                // 1.21.11: getWaterLevel(int) takes the flat cell index and
+                // derives blockPositions lazily from the stored RNG seed.
                 for (int idx = 0; idx < wl.length; idx++) {
-                    int ci = idx % sizeX;
-                    int ck = (idx / sizeX) % sizeZ;
-                    int cj = idx / (sizeX * sizeZ);
-                    int cx = startX + ci, cy = startY + cj, cz = startZ + ck;
-                    long h = net.minecraft.util.math.MathHelper.hashCode(cx, cy, cz);
-                    var rr = new net.minecraft.util.math.random.Xoroshiro128PlusPlusRandom(
-                            h ^ sLo, sHi);
-                    int bx = cx * 16 + rr.nextInt(10);
-                    int by = cy * 12 + rr.nextInt(9);
-                    int bz = cz * 16 + rr.nextInt(10);
-                    long pos = net.minecraft.util.math.BlockPos.asLong(bx, by, bz);
-                    a.invokeGetWaterLevel(pos);
+                    a.invokeGetWaterLevel(idx);
                 }
             }
             // §8.4 Step B: serialize the compact per-chunk aquifer table.
@@ -416,7 +405,7 @@ public final class ChunkDumper {
             chans.put("erosion", router.erosion());
             chans.put("depth", router.depth());
             chans.put("ridges", router.ridges());
-            chans.put("initialDensityWithoutJaggedness", router.initialDensityWithoutJaggedness());
+            chans.put("initialDensityWithoutJaggedness", router.preliminarySurfaceLevel());
             chans.put("finalDensity", router.finalDensity());
             chans.put("veinToggle", router.veinToggle());
             chans.put("veinRidged", router.veinRidged());
@@ -538,6 +527,7 @@ public final class ChunkDumper {
                 case ABS -> "Abs"; case SQUARE -> "Square"; case CUBE -> "Cube";
                 case SQUEEZE -> "Squeeze";
                 case HALF_NEGATIVE -> "HalfNeg"; case QUARTER_NEGATIVE -> "QuarterNeg";
+                case INVERT -> "Invert";
             };
         }
         if (d instanceof net.minecraft.world.gen.densityfunction.DensityFunctionTypes.Wrapper w) {
@@ -650,7 +640,7 @@ public final class ChunkDumper {
             chans.put("erosion", CR.erosion());
             chans.put("depth", CR.depth());
             chans.put("ridges", CR.ridges());
-            chans.put("initialDensityWithoutJaggedness", CR.initialDensityWithoutJaggedness());
+            chans.put("initialDensityWithoutJaggedness", CR.preliminarySurfaceLevel());
             chans.put("finalDensity", CR.finalDensity());
             chans.put("veinToggle", CR.veinToggle());
             chans.put("veinRidged", CR.veinRidged());
