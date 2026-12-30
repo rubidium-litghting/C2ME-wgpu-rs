@@ -203,13 +203,16 @@ public final class StatusNoiseContext {
     private final ChunkNoiseSampler sampler;
     private final int missing;
     private final boolean createdSampler;
+    private final boolean needsBlending;
 
     private StatusNoiseContext(ChunkRegion region, ChunkNoiseSampler sampler,
-                               int missing, boolean createdSampler) {
+                               int missing, boolean createdSampler,
+                               boolean needsBlending) {
         this.region = region;
         this.sampler = sampler;
         this.missing = missing;
         this.createdSampler = createdSampler;
+        this.needsBlending = needsBlending;
     }
 
     /**
@@ -249,7 +252,8 @@ public final class StatusNoiseContext {
                 });
 
         ChunkRegion region = new ChunkRegion(world, chunks, STEP, chunk);
-        String unready = firstUnready(pos, chunk, region, chunks);
+        boolean[] needsBlending = new boolean[1];
+        String unready = firstUnready(pos, chunk, chunks, needsBlending);
         if (unready != null) {
             noteNotReady(pos, unready);
             return null;
@@ -265,8 +269,7 @@ public final class StatusNoiseContext {
             // 17000 builds, always for a batch member whose chunk is still a
             // WorldChunk; by the time vanilla's populateNoise runs it is no
             // longer one, so this is simply "too early" rather than a problem
-            // with the chunk. Our own needsBlending check above is not
-            // redirected, which is why it can pass and this still throws.
+            // with the chunk.
             noteNotReady(pos, "C2ME Blender cannot handle this chunk yet ("
                     + e.getMessage() + ")");
             return null;
@@ -285,8 +288,8 @@ public final class StatusNoiseContext {
         if (created) {
             SAMPLERS_CREATED.incrementAndGet();
         }
-        StatusNoiseContext context =
-                new StatusNoiseContext(region, sampler, missing[0], created);
+        StatusNoiseContext context = new StatusNoiseContext(
+                region, sampler, missing[0], created, needsBlending[0]);
         context.logBuilt();
         return context;
     }
@@ -297,12 +300,13 @@ public final class StatusNoiseContext {
      * references point at, and the blending neighbourhood when the chunk sits
      * on an old-chunk border.
      *
+     * @param blendingOut receives the chunk's blending flag on success
      * @return {@code null} when all of them can serve the read, otherwise a
      *         one-line description of the first position that cannot
      */
     private static String firstUnready(ChunkPos center, Chunk chunk,
-                                       ChunkRegion region,
-                                       BoundedRegionArray<AbstractChunkHolder> chunks) {
+                                       BoundedRegionArray<AbstractChunkHolder> chunks,
+                                       boolean[] blendingOut) {
         String problem = unreadyAt(center, center, chunks);
         if (problem != null) {
             return problem;
@@ -321,21 +325,21 @@ public final class StatusNoiseContext {
                 }
             }
         }
-        // Same radius Blender.getBlender uses for its own decision.
-        boolean blending;
-        try {
-            blending = region.needsBlending(center, 2);
-        } catch (ClassCastException e) {
-            // C2ME redirects ChunkRegion#needsBlending to
-            // `((ProtoChunkExtension) region.getChunk(pos)).getNeedBlending()`,
-            // and that cast fails when the chunk is already a WorldChunk
-            // instead of one of C2ME's proto chunks. Observed for a handful of
-            // batch members (~3 in 17000 builds), never for an anchor. Without
-            // the answer we cannot bound what Blender will read, so leave the
-            // chunk to vanilla rather than guess.
-            return "blending state unavailable (" + e.getClass().getSimpleName()
-                    + "; C2ME expects its own proto chunk there)";
+        // Read the same non-blocking flag C2ME's Blender mixin reads. Calling
+        // ChunkRegion.needsBlending here would reach StorageIoWorker and join
+        // a chunk scan queued on the c2me-worker pool that is running this
+        // status, deadlocking all workers on an existing save.
+        Boolean blending = C2meCompat.needBlending(chunk);
+        if (blending == null) {
+            // The chunk is already a WorldChunk instead of one of C2ME's
+            // proto chunks, so the Blender mixin will reject it as well.
+            // Observed for a handful of batch members (~3 in 17000 builds),
+            // never for an anchor. Without the answer we cannot bound what
+            // Blender will read, so leave the chunk to vanilla rather than
+            // guess.
+            return "blending state unavailable (C2ME expects its own proto chunk there)";
         }
+        blendingOut[0] = blending;
         if (blending) {
             for (int dx = -BLENDING_READ_RADIUS; dx <= BLENDING_READ_RADIUS; dx++) {
                 for (int dz = -BLENDING_READ_RADIUS; dz <= BLENDING_READ_RADIUS; dz++) {
@@ -382,9 +386,7 @@ public final class StatusNoiseContext {
                         + "needsBlending={}, sampler={}, aquifer={}, "
                         + "contexts={}, created={}, notReady={}",
                 region.getCenterPos(), REGION_RADIUS, missing,
-                // 2 = BiomeCoords.toChunk(BLENDING_BIOME_DISTANCE_THRESHOLD + 3),
-                // the check Blender itself performs.
-                region.needsBlending(region.getCenterPos(), 2),
+                needsBlending,
                 sampler == null ? "absent" : "present",
                 sampler != null && sampler.getAquiferSampler() != null,
                 n, SAMPLERS_CREATED.get(), NOT_READY.get());

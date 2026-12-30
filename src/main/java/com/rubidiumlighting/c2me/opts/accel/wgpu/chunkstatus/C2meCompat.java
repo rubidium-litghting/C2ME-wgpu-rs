@@ -63,6 +63,8 @@ public final class C2meCompat {
             "com.ishland.flowsched.scheduler.ItemHolder";
     private static final String KEY_STATUS_PAIR =
             "com.ishland.flowsched.scheduler.KeyStatusPair";
+    private static final String PROTO_CHUNK_EXTENSION =
+            "com.ishland.c2me.rewrites.chunksystem.common.async_chunkio.ProtoChunkExtension";
 
     /**
      * Record components that {@link WgpuNoiseStatus} reads by name. The order
@@ -75,6 +77,7 @@ public final class C2meCompat {
 
     private static Boolean compatible;
     private static Boolean samplingContext;
+    private static Method getNeedBlending;
 
     private C2meCompat() {
     }
@@ -116,11 +119,24 @@ public final class C2meCompat {
     public static synchronized boolean verifySamplingContext() {
         if (samplingContext == null) {
             String mismatch = samplingContextMismatch();
+            if (mismatch == null) {
+                try {
+                    getNeedBlending = load(PROTO_CHUNK_EXTENSION)
+                            .getMethod("getNeedBlending");
+                } catch (ClassNotFoundException | NoSuchMethodException e) {
+                    mismatch = e.toString();
+                } catch (LinkageError e) {
+                    Throwable cause = e.getCause();
+                    mismatch = cause == null ? e.toString() : e + " caused by " + cause;
+                }
+            }
             samplingContext = mismatch == null;
             if (samplingContext) {
                 LOGGER.info("[c2me-wgpu-status] C2ME supports a status-side "
-                        + "sampling context (holder user data)");
+                        + "sampling context (holder user data, non-blocking "
+                        + "blending state)");
             } else {
+                getNeedBlending = null;
                 LOGGER.warn("[c2me-wgpu-status] C2ME cannot provide a status-side "
                         + "sampling context; the aligned NOISE status keeps delegating "
                         + "to vanilla and GPU work stays in populateNoise. "
@@ -140,12 +156,45 @@ public final class C2meCompat {
                         + getUserData.getReturnType().getName();
             }
 
+            Class<?> protoChunk = load(PROTO_CHUNK_EXTENSION);
+            Method needBlending = protoChunk.getMethod("getNeedBlending");
+            if (!needBlending.getReturnType().equals(boolean.class)) {
+                return "ProtoChunkExtension.getNeedBlending returns "
+                        + needBlending.getReturnType().getName();
+            }
+
             return null;
         } catch (ClassNotFoundException | NoSuchMethodException e) {
             return e.toString();
         } catch (LinkageError e) {
             Throwable cause = e.getCause();
             return cause == null ? e.toString() : e + " caused by " + cause;
+        }
+    }
+
+    /**
+     * Non-blocking blending state of a C2ME proto chunk, mirroring what
+     * C2ME's Blender mixin reads through
+     * {@code ProtoChunkExtension.getNeedBlending()}.
+     *
+     * <p>Calling {@code ChunkRegion.needsBlending} instead goes through
+     * {@code StorageIoWorker} and synchronously joins a chunk scan submitted
+     * to the same {@code c2me-worker} pool that calls this status, which
+     * deadlocks when an existing save has to read chunks from disk.
+     *
+     * @return the flag, or {@code null} when the chunk is not a C2ME proto
+     *         chunk or the call failed
+     */
+    public static Boolean needBlending(Object chunk) {
+        Method method = getNeedBlending;
+        if (method == null || chunk == null
+                || !method.getDeclaringClass().isInstance(chunk)) {
+            return null;
+        }
+        try {
+            return (Boolean) method.invoke(chunk);
+        } catch (ReflectiveOperationException e) {
+            return null;
         }
     }
 
