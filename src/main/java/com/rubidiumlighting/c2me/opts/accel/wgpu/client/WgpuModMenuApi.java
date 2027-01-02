@@ -378,7 +378,7 @@ public class WgpuModMenuApi implements ModMenuApi {
         public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
             super.render(ctx, mouseX, mouseY, delta);
             ctx.drawCenteredTextWithShadow(this.textRenderer, this.title,
-                    this.width / 2, 16, 0xFFFFFF);
+                    this.width / 2, 16, 0xFFFFFFFF);
 
             // Labels are drawn rather than turned into widgets: a vanilla
             // label widget would add a hitbox the player can click for no
@@ -392,7 +392,7 @@ public class WgpuModMenuApi implements ModMenuApi {
                     continue;
                 }
                 ctx.drawTextWithShadow(this.textRenderer, Text.translatable(opt.label()),
-                        left, y + 6, 0xA0A0A0);
+                        left, y + 6, 0xFFA0A0A0);
                 y += ROW_H + ROW_GAP;
             }
         }
@@ -458,7 +458,7 @@ public class WgpuModMenuApi implements ModMenuApi {
             // asking why the GPU choice did nothing.
             ctx.drawCenteredTextWithShadow(this.textRenderer,
                     Text.translatable("c2me-opts-accel-wgpu.config.batch_hint"),
-                    this.width / 2, this.height - 56, 0x808080);
+                    this.width / 2, this.height - 56, 0xFF808080);
             // On Android a backend switch cannot be applied by rebuilding the
             // device: dropping a GLES device returns almost none of its memory,
             // so building the other one exhausts the system. It is the one
@@ -469,7 +469,7 @@ public class WgpuModMenuApi implements ModMenuApi {
                     Text.translatable(NativeLoader.IS_ANDROID
                             ? "c2me-opts-accel-wgpu.config.hint_android"
                             : "c2me-opts-accel-wgpu.config.hint"),
-                    this.width / 2, this.height - 44, 0x808080);
+                    this.width / 2, this.height - 44, 0xFF808080);
         }
     }
 
@@ -514,7 +514,7 @@ public class WgpuModMenuApi implements ModMenuApi {
             super.render(ctx, mouseX, mouseY, delta);
             ctx.drawCenteredTextWithShadow(this.textRenderer,
                     Text.translatable("c2me-opts-accel-wgpu.config.debug_hint"),
-                    this.width / 2, TOP - 6, 0x808080);
+                    this.width / 2, TOP - 6, 0xFF808080);
         }
     }
 }
