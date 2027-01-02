@@ -314,11 +314,11 @@ fn parse_node(r: &mut Reader<'_>) -> Result<AstNode> {
             WeirdScaledSampler { mapper, input, noise }
         }
         TAG_INTERP_NOISE_SAMPLER => InterpNoiseSampler {
-            xz_scale: r.f32("InterpNoiseSampler xz_scale")?,
-            y_scale: r.f32("InterpNoiseSampler y_scale")?,
-            xz_factor: r.f32("InterpNoiseSampler xz_factor")?,
-            y_factor: r.f32("InterpNoiseSampler y_factor")?,
-            smear: r.f32("InterpNoiseSampler smear")?,
+            xz_scale: r.f64("InterpNoiseSampler xz_scale")?,
+            y_scale: r.f64("InterpNoiseSampler y_scale")?,
+            xz_factor: r.f64("InterpNoiseSampler xz_factor")?,
+            y_factor: r.f64("InterpNoiseSampler y_factor")?,
+            smear: r.f64("InterpNoiseSampler smear")?,
             lower_base: r.i32("InterpNoiseSampler lower_base")?,
             lower_count: r.i32("InterpNoiseSampler lower_count")?,
             upper_base: r.i32("InterpNoiseSampler upper_base")?,

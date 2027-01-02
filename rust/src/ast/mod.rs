@@ -178,7 +178,7 @@ pub enum AstNode {
     /// MC standalone `InterpolatedNoiseSampler` (class_5822): 3 octave
     /// stacks (lower/upper/interp) blended by a clamped lerp.
     InterpNoiseSampler {
-        xz_scale: f32, y_scale: f32, xz_factor: f32, y_factor: f32, smear: f32,
+        xz_scale: f64, y_scale: f64, xz_factor: f64, y_factor: f64, smear: f64,
         lower_base: i32, lower_count: i32,
         upper_base: i32, upper_count: i32,
         interp_base: i32, interp_count: i32,
@@ -282,6 +282,15 @@ fn f32_to_hash_bits(v: f32) -> u32 {
     if v == 0.0 {
         // +0.0 的 to_bits() 固定为 0x0000_0000
         0.0f32.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+#[inline]
+fn f64_to_hash_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0f64.to_bits()
     } else {
         v.to_bits()
     }
@@ -409,7 +418,7 @@ impl Hash for AstNode {
             } => {
                 TAG_INTERP_NOISE_SAMPLER.hash(state);
                 for v in [xz_scale, y_scale, xz_factor, y_factor, smear] {
-                    f32_to_hash_bits(*v).hash(state);
+                    f64_to_hash_bits(*v).hash(state);
                 }
                 lower_base.hash(state); lower_count.hash(state);
                 upper_base.hash(state); upper_count.hash(state);

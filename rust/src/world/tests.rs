@@ -3396,7 +3396,9 @@ pub(crate) fn cpu_ast_eval(node: &crate::ast::AstNode, perm: &[i32], origins: &[
         A::InterpNoiseSampler { xz_scale, y_scale, xz_factor, y_factor, smear,
             lower_base, lower_count, upper_base, upper_count, interp_base, interp_count } => {
             cpu_interp_noise_sampler(perm, origins, *lower_base, *lower_count, *upper_base, *upper_count,
-                *interp_base, *interp_count, x, y, z, *xz_scale, *y_scale, *xz_factor, *y_factor, *smear)
+                *interp_base, *interp_count, x, y, z,
+                *xz_scale as f32, *y_scale as f32, *xz_factor as f32,
+                *y_factor as f32, *smear as f32)
         }
         A::InterpolatedNoiseSampler { child } => cpu_ast_eval(child, perm, origins, x, y, z),
         A::RangeChoice { input, min, max, in_bounds, out_of_bounds_lo, out_of_bounds_hi } => {
