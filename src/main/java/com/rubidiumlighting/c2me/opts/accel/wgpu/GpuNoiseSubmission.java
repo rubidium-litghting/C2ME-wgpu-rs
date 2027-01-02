@@ -668,12 +668,11 @@ public final class GpuNoiseSubmission {
         long sHi = splitter.c2me$getSeedHi();
 
         // Warm up every cell (MC fills waterLevels lazily on first apply).
-        // 1.21.11: getWaterLevel(int) takes the flat cell index directly.
-        for (int idx = 0; idx < wl.length; idx++) {
-            a.invokeGetWaterLevel(idx);
-        }
+        // 1.21.11: getWaterLevel(int) reads blockPositions[idx], which is
+        // only populated during apply's 12-cell scan, so fill those first.
+        AquiferWarmup.warm(a);
 
-        java.nio.ByteBuffer tb = java.nio.ByteBuffer.allocate(24 + wl.length * 8)
+        java.nio.ByteBuffer tb = java.nio.ByteBuffer.allocate(24 + wl.length * 8 + 4)
                 .order(java.nio.ByteOrder.LITTLE_ENDIAN);
         tb.putInt(0x41515541); // "AQUA"
         tb.putInt(wl.length);
@@ -689,6 +688,9 @@ public final class GpuNoiseSubmission {
             }
             tb.putInt(ly); tb.putInt(sc);
         }
+        // 1.21.11: exploit-specific cutoff above which apply() returns the
+        // default fluid/air state without scanning aquifer cells.
+        tb.putInt(a.getSkipSamplingAboveY());
         WgpuThinBinding.setAquiferTable(ds.worldHandle,
                 chunk.getPos().x, chunk.getPos().z, tb.array());
     }

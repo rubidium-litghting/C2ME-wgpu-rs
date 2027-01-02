@@ -48,13 +48,15 @@ pub struct AquiferTable {
     pub start_z: i32,
     pub seed_lo: i64,
     pub seed_hi: i64,
+    pub skip_above_y: i32,
     pub lvl_y: Vec<i32>,
     pub lvl_state: Vec<u32>,
 }
 
 impl AquiferTable {
     /// Parse the compact Java layout: magic "AUQA" (LE bytes 41 55 51 41),
-    /// n:i32, seedLo:i64, seedHi:i64, then n * (lvl_y:i32, state:u32).
+    /// n:i32, seedLo:i64, seedHi:i64, then n * (lvl_y:i32, state:u32),
+    /// followed by an optional trailing skip_above_y:i32 (1.21.11 cutoff).
     /// `size_x/y/z` and `start_*` must be supplied by the caller (they are
     /// shape + chunk dependent, not in the serialized header).
     pub fn parse(bytes: &[u8], size_x: i32, size_y: i32, size_z: i32,
@@ -71,8 +73,15 @@ impl AquiferTable {
             lvl_y.push(i32::from_le_bytes(bytes[o..o+4].try_into().ok()?));
             lvl_state.push(u32::from_le_bytes(bytes[o+4..o+8].try_into().ok()?));
         }
+        let cutoff_off = 24 + n * 8;
+        let skip_above_y = if bytes.len() >= cutoff_off + 4 {
+            i32::from_le_bytes(bytes[cutoff_off..cutoff_off+4].try_into().ok()?)
+        } else {
+            i32::MAX
+        };
         Some(AquiferTable { n, size_x, size_y, size_z,
-            start_x, start_y, start_z, seed_lo, seed_hi, lvl_y, lvl_state })
+            start_x, start_y, start_z, seed_lo, seed_hi, skip_above_y,
+            lvl_y, lvl_state })
     }
 
     /// Pack into the GPU layout: `cell_p` = per cell [px, py, pz, lvl_y],

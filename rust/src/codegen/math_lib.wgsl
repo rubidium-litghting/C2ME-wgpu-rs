@@ -111,6 +111,93 @@ fn kahan_result(s: KahanSum) -> f32 { return s.sum; }
 
 struct DD { hi: f32, lo: f32 }
 
+// --- Double-float helpers (48-bit effective precision) --------------------
+// WGSL has no f64. Java's InterpolatedNoiseSampler multiplies block coords by
+// 684.412 * scale in double; at |x| ~ 1456 that product is ~2.5e5, where an
+// f32 only has ~0.015 fractional resolution. That is enough to move the
+// Perlin lattice / gradients and shift density by >0.01. These helpers keep
+// the coordinate in hi+lo f32 form and recover floor mod 256 + fraction
+// before the f32 Perlin core.
+
+fn dd_two_sum(a: f32, b: f32) -> DD {
+    let s = a + b;
+    let bb = s - a;
+    let err = (a - (s - bb)) + (b - bb);
+    return DD(s, err);
+}
+
+fn dd_quick_two_sum(a: f32, b: f32) -> DD {
+    let s = a + b;
+    let err = b - (s - a);
+    return DD(s, err);
+}
+
+fn dd_add(a: DD, b: DD) -> DD {
+    let s = dd_two_sum(a.hi, b.hi);
+    let t = dd_two_sum(a.lo, b.lo);
+    let u = dd_two_sum(s.lo, t.hi);
+    let v = dd_two_sum(s.hi, u.hi);
+    let w = u.lo + t.lo;
+    return dd_two_sum(v.hi, v.lo + w);
+}
+
+fn dd_add_scalar(a: DD, b: f32) -> DD {
+    let s = dd_two_sum(a.hi, b);
+    return dd_two_sum(s.hi, s.lo + a.lo);
+}
+
+// Dekker split / exact product. Avoids relying on the `fma` builtin: on
+// RADV the emitted fma(x, c, -x*c) evaluated to 0, silently discarding the
+// rounding error that carries most of the high-precision coordinate.
+fn dd_split(a: f32) -> DD {
+    let t = a * 4097.0;
+    let hi = t - (t - a);
+    return DD(hi, a - hi);
+}
+
+fn dd_two_prod(a: f32, b: f32) -> DD {
+    let p = a * b;
+    let sa = dd_split(a);
+    let sb = dd_split(b);
+    let err = ((sa.hi * sb.hi - p) + sa.hi * sb.lo + sa.lo * sb.hi) + sa.lo * sb.lo;
+    return DD(p, err);
+}
+
+// x * (c_hi + c_lo) with x expected to be an integer block coordinate.
+fn dd_mul_f32_const(x: f32, c_hi: f32, c_lo: f32) -> DD {
+    let p = dd_two_prod(x, c_hi);
+    let l = p.lo + x * c_lo;
+    return dd_quick_two_sum(p.hi, l);
+}
+
+fn dd_scale(a: DD, s: f32) -> DD {
+    return DD(a.hi * s, a.lo * s);
+}
+
+// Subtract an exact multiple of 256. This preserves both frac(v) and
+// floor(v) mod 256, while bringing the magnitude down so floor/fraction
+// extraction stays accurate (even for |v| ~ 5e9 at large coordinates).
+fn dd_reduce256(a: DD) -> DD {
+    let q = floor(a.hi * (1.0 / 256.0) + 0.5);
+    let sub = q * 256.0;
+    return dd_add(a, DD(-sub, 0.0));
+}
+
+// Returns vec2(floor(v), frac(v)) for a reduced DD.
+fn dd_split_floor(a: DD) -> vec2<f32> {
+    var fl = floor(a.hi);
+    var frac = (a.hi - fl) + a.lo;
+    if (frac < 0.0) {
+        fl -= 1.0;
+        frac += 1.0;
+    }
+    if (frac >= 1.0) {
+        fl += 1.0;
+        frac -= 1.0;
+    }
+    return vec2<f32>(fl, frac);
+}
+
 // ----------------------------------------------------------------------------
 // 铁律①: Local-offset coordinate helper.
 // ----------------------------------------------------------------------------
@@ -153,23 +240,19 @@ fn scale_caves(x: f32) -> f32 {
     return 3.0;
 }
 
-fn perlin_ysmear(perm_offset: i32, x: f32, y: f32, z: f32, yfreq: f32, ysmear: f32) -> f32 {
-    let e = perm_offset / 256;
-    let px = x + perm_origin[e * 3];
-    let py = y + perm_origin[e * 3 + 1];
-    let pz = z + perm_origin[e * 3 + 2];
-    let ix = i32(floor(px));
-    let iy = i32(floor(py));
-    let iz = i32(floor(pz));
-    let fx = px - f32(ix);
-    let fy = py - f32(iy);
-    let fz = pz - f32(iz);
-    var o: f32 = 0.0;
+// Perlin sample from pre-extracted floor indices and [0,1) fractions.
+fn perlin_frac_ysmear(
+    perm_offset: i32,
+    ix: i32, iy: i32, iz: i32,
+    fx: f32, fy: f32, fz: f32,
+    yfreq: f32, ymax: f32
+) -> f32 {
+    var dy = fy;
     if (yfreq != 0.0) {
-        let m = select(fy, ysmear, (ysmear >= 0.0) && (ysmear < fy));
-        o = floor(m / yfreq + 1.0e-7) * yfreq;
+        let m = select(fy, ymax, (ymax >= 0.0) && (ymax < fy));
+        let o = floor(m / yfreq + 1.0e-7) * yfreq;
+        dy = fy - o;
     }
-    let dy = fy - o;
     let p = perm_offset;
     let xi = ix & 255;
     let yi = iy & 255;
@@ -210,28 +293,55 @@ fn perlin_ysmear(perm_offset: i32, x: f32, y: f32, z: f32, yfreq: f32, ysmear: f
     return trilinear_lerp(n000, n100, n010, n110, n001, n101, n011, n111, u, v, w);
 }
 
+// Add the sampler origin (f32) to a reduced DD coordinate and sample.
+fn perlin_dd_origin(
+    perm_offset: i32,
+    bx: DD, by: DD, bz: DD,
+    yfreq: f32, ymax: f32
+) -> f32 {
+    let e = perm_offset / 256;
+    let px = dd_split_floor(dd_add_scalar(bx, perm_origin[e * 3 + 0]));
+    let py = dd_split_floor(dd_add_scalar(by, perm_origin[e * 3 + 1]));
+    let pz = dd_split_floor(dd_add_scalar(bz, perm_origin[e * 3 + 2]));
+    return perlin_frac_ysmear(
+        perm_offset,
+        i32(px.x), i32(py.x), i32(pz.x),
+        px.y, py.y, pz.y,
+        yfreq, ymax);
+}
+
 fn interp_noise_sampler(
     lb: i32, lc: i32, ub: i32, uc: i32, ib: i32, ic: i32,
     bx: f32, by: f32, bz: f32,
-    xz_scale: f32, y_scale: f32, xz_factor: f32, y_factor: f32, smear: f32
+    sxz_hi: f32, sxz_lo: f32,
+    sy_hi: f32, sy_lo: f32,
+    gx_hi: f32, gx_lo: f32,
+    hy_hi: f32, hy_lo: f32,
+    k_hi: f32, k_lo: f32,
+    smr_hi: f32, smr_lo: f32,
 ) -> f32 {
-    let sxz = 684.412 * xz_scale;
-    let sy = 684.412 * y_scale;
-    let d = bx * sxz;
-    let e = by * sy;
-    let f = bz * sxz;
-    let g = d / xz_factor;
-    let h = e / y_factor;
-    let l = f / xz_factor;
-    let mm = sy * smear / y_factor;
-    let smear_y_raw = sy * smear;
+    // Base high-precision coordinates: Java doubles scaled by the constants.
+    let d0 = dd_mul_f32_const(bx, sxz_hi, sxz_lo);
+    let e0 = dd_mul_f32_const(by, sy_hi, sy_lo);
+    let f0 = dd_mul_f32_const(bz, sxz_hi, sxz_lo);
+    let g0 = dd_mul_f32_const(bx, gx_hi, gx_lo);
+    let h0 = dd_mul_f32_const(by, hy_hi, hy_lo);
+    let l0 = dd_mul_f32_const(bz, gx_hi, gx_lo);
+    // y-frequency arguments are scale-derived constants (not multiplied by
+    // the y coordinate); the raw y position is passed separately as ymax.
+    let kc = DD(k_hi, k_lo);
+    let sc = DD(smr_hi, smr_lo);
 
     var q = 0.0;
     var r = 1.0;
     for (var i = 0; i < ic; i++) {
-        q += perlin_ysmear(ib + i * 256,
-                           maintain_precision(g * r), maintain_precision(h * r),
-                           maintain_precision(l * r), mm * r, h * r) / r;
+        let px = dd_reduce256(dd_scale(g0, r));
+        let py = dd_reduce256(dd_scale(h0, r));
+        let pz = dd_reduce256(dd_scale(l0, r));
+        let ysc = dd_scale(kc, r);
+        let ymx = dd_scale(h0, r);
+        q += perlin_dd_origin(ib + i * 256, px, py, pz,
+                              ysc.hi + ysc.lo, ymx.hi + ymx.lo) / r;
         r *= 0.5;
     }
     let interp = (q / 10.0 + 1.0) / 2.0;
@@ -241,24 +351,19 @@ fn interp_noise_sampler(
     var lo = 0.0;
     var up = 0.0;
     r = 1.0;
-    // lower/upper use the RAW (un-divided) coords and a different
-    // arg4/arg5 scaling than the interp stack (per MC bytecode).
     for (var i = 0; i < lc; i++) {
-        // MC computes these once per iteration and feeds both the lower and
-        // the upper sampler (InterpolatedNoiseSampler.sample, locals d32/d34/
-        // d36). Calling maintainPrecision inside each branch recomputed the
-        // identical values twice — 48 redundant div+floor+mul+sub sequences
-        // per sample.
-        let px = maintain_precision(d * r);
-        let py = maintain_precision(e * r);
-        let pz = maintain_precision(f * r);
-        let py_raw = e * r;
-        let smear = smear_y_raw * r;
+        let px = dd_reduce256(dd_scale(d0, r));
+        let py = dd_reduce256(dd_scale(e0, r));
+        let pz = dd_reduce256(dd_scale(f0, r));
+        let ysc = dd_scale(sc, r);
+        let ymx = dd_scale(e0, r);
+        let ys = ysc.hi + ysc.lo;
+        let ym = ymx.hi + ymx.lo;
         if (!noLower) {
-            lo += perlin_ysmear(lb + i * 256, px, py, pz, smear, py_raw) / r;
+            lo += perlin_dd_origin(lb + i * 256, px, py, pz, ys, ym) / r;
         }
         if (!noUpper) {
-            up += perlin_ysmear(ub + i * 256, px, py, pz, smear, py_raw) / r;
+            up += perlin_dd_origin(ub + i * 256, px, py, pz, ys, ym) / r;
         }
         r *= 0.5;
     }

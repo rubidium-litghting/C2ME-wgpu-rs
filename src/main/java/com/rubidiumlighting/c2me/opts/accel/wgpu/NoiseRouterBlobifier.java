@@ -648,11 +648,11 @@ public class NoiseRouterBlobifier {
         com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.InterpolatedNoiseSamplerAccessor acc =
                 (com.rubidiumlighting.c2me.opts.accel.wgpu.mixin.InterpolatedNoiseSamplerAccessor) ins;
         buf.put(TAG_INTERP_NOISE_SAMPLER);
-        buf.putFloat((float) acc.getXzScale());
-        buf.putFloat((float) acc.getYScale());
-        buf.putFloat((float) acc.getXzFactor());
-        buf.putFloat((float) acc.getYFactor());
-        buf.putFloat((float) acc.getSmearScaleMultiplier());
+        buf.putDouble(acc.getXzScale());
+        buf.putDouble(acc.getYScale());
+        buf.putDouble(acc.getXzFactor());
+        buf.putDouble(acc.getYFactor());
+        buf.putDouble(acc.getSmearScaleMultiplier());
         writeRawOctaveStack(buf, acc.getLowerInterpolatedNoise());
         writeRawOctaveStack(buf, acc.getUpperInterpolatedNoise());
         writeRawOctaveStack(buf, acc.getInterpolationNoise());

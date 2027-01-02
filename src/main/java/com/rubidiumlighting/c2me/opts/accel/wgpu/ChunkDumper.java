@@ -246,13 +246,7 @@ public final class ChunkDumper {
             // §8.4: 预热所有 cell 的 waterLevels 表。MC 惰性填充（apply 访问到
             // 才填），GPU 需要完整表。用 seedLo/seedHi 算每 cell 的
             // blockPosition，再调 getWaterLevel 触发 getFluidLevel。
-            {
-                // 1.21.11: getWaterLevel(int) takes the flat cell index and
-                // derives blockPositions lazily from the stored RNG seed.
-                for (int idx = 0; idx < wl.length; idx++) {
-                    a.invokeGetWaterLevel(idx);
-                }
-            }
+            AquiferWarmup.warm(a);
             // §8.4 Step B: serialize the compact per-chunk aquifer table.
             // Layout: magic(4) n(4) seedLo(8) seedHi(8) then n * (lvl_y i32 +
             // state u32). blockPositions[] is NOT included — Rust recomputes
@@ -260,7 +254,7 @@ public final class ChunkDumper {
             {
                 long[] seed = seedWords(a);
                 long sLo3 = seed[0], sHi3 = seed[1];
-                java.nio.ByteBuffer tb = java.nio.ByteBuffer.allocate(24 + wl.length * 8)
+                java.nio.ByteBuffer tb = java.nio.ByteBuffer.allocate(24 + wl.length * 8 + 4)
                         .order(java.nio.ByteOrder.LITTLE_ENDIAN);
                 tb.putInt(0x41515541); // "AQUA"
                 tb.putInt(wl.length);
@@ -276,6 +270,7 @@ public final class ChunkDumper {
                     }
                     tb.putInt(ly); tb.putInt(sc);
                 }
+                tb.putInt(a.getSkipSamplingAboveY());
                 byte[] arr = tb.array();
                 java.nio.file.Files.write(java.nio.file.Path.of(dumpDir() + "/aquifer_table_"
                         + chunk.getPos().x + "_" + chunk.getPos().z + ".bin"), arr);

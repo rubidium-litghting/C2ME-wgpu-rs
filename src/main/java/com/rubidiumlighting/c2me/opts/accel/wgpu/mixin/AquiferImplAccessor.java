@@ -59,4 +59,5 @@ public interface AquiferImplAccessor {
     @Accessor("startZ") int getStartZ();
     @Accessor("sizeX") int getSizeX();
     @Accessor("sizeZ") int getSizeZ();
+    @Accessor("field_61452") int getSkipSamplingAboveY();
 }

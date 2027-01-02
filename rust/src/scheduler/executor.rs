@@ -1116,16 +1116,19 @@ impl SingleBatchExecutor {
         let cells_per_chunk = shape.aquifer_cells_per_chunk();
         let mut aq_p: Vec<[i32; 4]> = Vec::new();
         let mut aq_s: Vec<u32> = Vec::new();
+        let mut aq_cutoff: Vec<i32> = Vec::new();
         if let Ok(mut tables) = world.aquifer_tables.lock() {
             let min_y = shape.min_y;
             let start_y = min_y.div_euclid(12) - 1;
             let size_y = shape.aquifer_layers();
             for &(cx, cz) in &batch.positions {
                 let before = aq_p.len();
+                let mut cutoff = i32::MAX;
                 // Consume: remove so the map does not grow unboundedly.
                 if let Some(bytes) = tables.remove(&(cx, cz)) {
                     if let Some(t) = crate::world::aquifer::AquiferTable::parse(
                             &bytes, 3, size_y, 3, cx - 1, start_y, cz - 1) {
+                        cutoff = t.skip_above_y;
                         t.pack_for_gpu(&mut aq_p, &mut aq_s);
                     }
                 }
@@ -1149,16 +1152,25 @@ impl SingleBatchExecutor {
                     aq_p.resize(before + cells_per_chunk, [0, 0, 0, 0]);
                     aq_s.resize(before + cells_per_chunk, 0);
                 }
+                aq_cutoff.push(cutoff);
             }
         }
         if aq_p.is_empty() {
             return Ok(None);
         }
-        // [ aq_p (vec4) | aq_s padded to vec4 (state in .x) ]
+        // [ aq_p (vec4) | aq_s padded to vec4 (state in .x; first cell per
+        //   chunk carries skip_above_y in .y) ]
         let n = aq_p.len();
         let mut merged: Vec<[i32; 4]> = Vec::with_capacity(n * 2);
         merged.extend_from_slice(&aq_p);
-        merged.extend(aq_s.iter().map(|&st| [st as i32, 0, 0, 0]));
+        for (chunk, &cutoff) in aq_cutoff.iter().enumerate() {
+            let base = chunk * cells_per_chunk;
+            for j in 0..cells_per_chunk {
+                let st = aq_s.get(base + j).copied().unwrap_or(0) as i32;
+                let y = if j == 0 { cutoff } else { 0 };
+                merged.push([st, y, 0, 0]);
+            }
+        }
         let needed = merged.len() * 16;
         let capacity = set.aquifer.size() as usize;
         if needed > capacity {

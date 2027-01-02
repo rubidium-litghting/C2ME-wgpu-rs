@@ -187,13 +187,35 @@ pub fn emit_node(node: &AstNode, ctx: &mut GenCtx) -> Result<String> {
             interp_base, interp_count,
         } => {
             let var = ctx.fresh_var("ins");
+            // Java evaluates this sampler in double precision: in particular
+            // `blockCoord * (684.412 * xzScale)` reaches ~5e9 at large world
+            // positions, where narrowing to f32 destroys the fractional
+            // coordinate and shifts the Perlin lattice. Ship the scale-derived
+            // constants as f32 hi/lo pairs so WGSL can recover the fractional
+            // part with double-float arithmetic before entering the f32
+            // Perlin core.
+            let split = |v: f64| -> (f32, f32) {
+                let hi = v as f32;
+                let lo = (v - hi as f64) as f32;
+                (hi, lo)
+            };
+            let sxz = 684.412_f64 * *xz_scale;
+            let sy = 684.412_f64 * *y_scale;
+            let gx = sxz / *xz_factor;
+            let hy = sy / *y_factor;
+            let k = (sy * *smear) / *y_factor;
+            let smr = sy * *smear;
+            let (sxz_hi, sxz_lo) = split(sxz);
+            let (sy_hi, sy_lo) = split(sy);
+            let (gx_hi, gx_lo) = split(gx);
+            let (hy_hi, hy_lo) = split(hy);
+            let (k_hi, k_lo) = split(k);
+            let (smr_hi, smr_lo) = split(smr);
             ctx.emit(format!(
-                "let {var}: f32 = interp_noise_sampler({lb}i, {lc}i, {ub}i, {uc}i, {ib}i, {ic}i, cell_x, cell_y, cell_z, {xzs:.9e}, {yss:.9e}, {xzf:.9e}, {yf:.9e}, {sm:.9e});",
+                "let {var}: f32 = interp_noise_sampler({lb}i, {lc}i, {ub}i, {uc}i, {ib}i, {ic}i, cell_x, cell_y, cell_z, {sxz_hi:.9e}, {sxz_lo:.9e}, {sy_hi:.9e}, {sy_lo:.9e}, {gx_hi:.9e}, {gx_lo:.9e}, {hy_hi:.9e}, {hy_lo:.9e}, {k_hi:.9e}, {k_lo:.9e}, {smr_hi:.9e}, {smr_lo:.9e});",
                 lb = lower_base, lc = lower_count,
                 ub = upper_base, uc = upper_count,
                 ib = interp_base, ic = interp_count,
-                xzs = xz_scale, yss = y_scale, xzf = xz_factor,
-                yf = y_factor, sm = smear,
             ));
             Ok(var)
         }

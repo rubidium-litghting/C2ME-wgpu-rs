@@ -217,6 +217,7 @@ fn main_block(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (bcount > 0u) { dd = dd + beard_sample(bbase, wx, wy, wz); }
   }
 
+
   // §8.4: per-dimension aquifer mode from params._pad[1..5].
   let has_aq = params._pad[1];
   if (has_aq == 0u) {
@@ -244,16 +245,26 @@ fn main_block(@builtin(global_invocation_id) gid: vec3<u32>) {
     return;
   }
 
-  // FluidLevelSampler: global lava level check.
-  let lava_level = i32(params._pad[4]);
-  if (wy < lava_level) { block_buf[bidx] = 3u; return; }
-
   let min_y_i = i32(params.min_y_f);
   let start_y_i = aq_fdiv(min_y_i, 12) - 1;
   let aq_sy = aq_fdiv(min_y_i + height_i, 12) - aq_fdiv(min_y_i, 12) + 3;
   let aq_base = chunk_index * aq_sy * 9; // AQ_SX(3) * AQ_SY * AQ_SZ(3)
   // aquifer_buf holds aq_p in [0, half) and aq_s in [half, 2*half).
   let aq_half: u32 = params._pad[10];
+  let sea_level = i32(params._pad[2]);
+  let dfl = params._pad[3];
+  let lava_level = i32(params._pad[4]);
+  // 1.21.11: skip_above_y stored in aq_s[chunk_base].y (i32).
+  let skip_above_y: i32 = aquifer_buf[aq_half + u32(aq_base)].y;
+
+  // FluidLevelSampler.getFluidLevel(wx, wy, wz).getBlockState(wy).
+  if (wy > skip_above_y) {
+    if (wy < min(lava_level, sea_level)) { block_buf[bidx] = 3u; return; }
+    block_buf[bidx] = select(0u, dfl, wy < sea_level);
+    return;
+  }
+  if (wy < min(lava_level, sea_level)) { block_buf[bidx] = 3u; return; }
+  if (wy < sea_level && dfl == 3u) { block_buf[bidx] = 3u; return; }
 
   let l = aq_fdiv(wx - 5, 16);
   let m = aq_fdiv(wy + 1, 12);
